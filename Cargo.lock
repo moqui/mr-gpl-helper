@@ -267,6 +267,7 @@ name = "mr-gpl-helper"
 version = "0.1.0"
 dependencies = [
  "argh",
+ "bytes",
  "meshtastic",
  "moqui-mesh",
  "mr-gpl-helper",

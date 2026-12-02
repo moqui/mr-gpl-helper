@@ -36,6 +36,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use bytes::Bytes;
 use meshtastic::protobufs as pb;
 use moqui_mesh::helper::proto::{self, Command, ErrorCode, FromHelper, ReadLine, Request};
 use prost::Message;
@@ -323,7 +324,11 @@ impl Session {
             }
             Event::Down { generation, reason } if generation == self.generation => self.down(&reason),
             // From a link given up already.
-            Event::ConnectFailed { .. } | Event::Frame { .. } | Event::Down { .. } => Ok(()),
+            Event::Frame { mut msg, .. } => {
+                radio::scrub(&mut msg);
+                Ok(())
+            }
+            Event::ConnectFailed { .. } | Event::Down { .. } => Ok(()),
         }
     }
 
@@ -924,6 +929,19 @@ impl Session {
     }
 }
 
+/// A frame's `FromRadio`, the frame zeroed after. Decoded from `Bytes` so prost slices the frame for each bytes
+/// and string field instead of copying it through a temporary buffer it would free unzeroed; the decoded message's
+/// own secrets are zeroed later ([`radio::scrub`]). Best effort: what an allocator held before is not reached.
+fn decode_frame(frame: Vec<u8>) -> Result<pb::FromRadio, prost::DecodeError> {
+    let frame = Bytes::from(frame);
+    let decoded = pb::FromRadio::decode(frame.clone());
+    // Every slice of it is gone once the decode returns, so it is ours alone again.
+    if let Ok(mut owned) = frame.try_into_mut() {
+        owned.as_mut().zeroize();
+    }
+    decoded
+}
+
 fn encode(msg: &pb::ToRadio) -> Option<Vec<u8>> {
     framing::encode(&msg.encode_to_vec())
 }
@@ -1023,17 +1041,24 @@ fn spawn_link(connector: Arc<dyn Connector>, generation: u64, tx: SyncSender<Eve
             if corrupt > 0 {
                 debug!("{corrupt} corrupt frame headers from the radio skipped");
             }
-            for mut frame in frames {
-                let decoded = pb::FromRadio::decode(frame.as_slice());
+            let mut frames = frames.into_iter();
+            while let Some(frame) = frames.next() {
                 let len = frame.len();
-                frame.zeroize();
+                let decoded = decode_frame(frame);
                 match decoded {
                     Ok(msg) => {
                         let event = Event::Frame {
                             generation,
                             msg: Box::new(msg),
                         };
-                        if tx.send(event).is_err() {
+                        if let Err(mpsc::SendError(event)) = tx.send(event) {
+                            // The session is gone: scrub what it will never read.
+                            if let Event::Frame { mut msg, .. } = event {
+                                radio::scrub(&mut msg);
+                            }
+                            for mut rest in frames {
+                                rest.zeroize();
+                            }
                             return;
                         }
                     }

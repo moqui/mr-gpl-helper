@@ -27,6 +27,8 @@ moqui-mesh = { path = "../mr-moqui-base/crates/moqui-mesh", default-features = f
 # needs no protoc. Default features off: the types only, not its Tokio client (docs/meshtastic-facts.md, the client).
 meshtastic = { version = "0.1.9", default-features = false }
 prost = "0.14"
+# Frames decoded from Bytes, so prost slices them rather than copying secrets through temporary buffers.
+bytes = "1"
 argh = "0.1"
 # USB radios. Default features off so libudev (a C library) is not linked, as mr-moqui does.
 serialport = { version = "4.7", default-features = false }

@@ -892,6 +892,11 @@ fn mesh_node_info_keys_are_not_taken() {
     packet.public_key = fake::test_key(0x50);
     assert!(radio.inject_packet(packet));
     assert!(helper.message().pkc);
+    let FromHelper::Node(node) = helper.wait_for(|line| matches!(line, FromHelper::Node(_))) else {
+        unreachable!()
+    };
+    assert_eq!(node.address, "!33334444");
+    assert_eq!(node.public_key, Some(hex(&fake::test_key(0x50))));
     let repeater = contacts(&mut helper)
         .into_iter()
         .find(|contact| contact.address == "!33334444")
@@ -909,7 +914,7 @@ fn backoff_resets_only_after_a_stable_link() {
         Options {
             backoff_min: Duration::from_millis(200),
             backoff_max: Duration::from_secs(5),
-            stable: Duration::from_millis(300),
+            stable: Duration::from_secs(1),
             ..options()
         },
     );
@@ -925,7 +930,7 @@ fn backoff_resets_only_after_a_stable_link() {
     let second = bounce(&mut helper);
     assert!(second >= Duration::from_millis(390), "{second:?}");
     // Up past `stable`: the next wait is back to the first (200 ms), not 800 ms.
-    thread::sleep(Duration::from_millis(600));
+    thread::sleep(Duration::from_millis(1300));
     let third = bounce(&mut helper);
     assert!(third < Duration::from_millis(700), "{third:?}");
 }

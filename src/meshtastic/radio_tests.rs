@@ -553,3 +553,63 @@ fn passwords_and_keys_in_configuration_are_not_kept() {
     let kept = format!("{radio:?}");
     assert!(!kept.contains(&wifi) && !kept.contains(&mqtt));
 }
+
+#[test]
+fn a_pkc_message_with_a_new_key_updates_the_node() {
+    let mut radio = radio();
+    let mut packet = text_packet(ALICE, ME, "new key");
+    packet.pki_encrypted = true;
+    packet.public_key = key(0x40);
+    let lines = events(apply_packet(&mut radio, packet.clone()));
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    let proto::FromHelper::Node(contact) = &lines[1] else {
+        panic!("{lines:?}");
+    };
+    assert_eq!(contact.public_key, key_hex(&key(0x40)));
+    assert_eq!(radio.key_of(ALICE), Some(key(0x40)));
+    // The same key again is no news.
+    assert_eq!(events(apply_packet(&mut radio, packet)).len(), 1);
+}
+
+#[test]
+fn scrub_zeroes_every_secret() {
+    use pb::from_radio::PayloadVariant as V;
+    let secret = key(0xA0);
+    let text = format!("{}{}", "pass-", "for-test");
+    let mut msgs = vec![
+        V::Channel(pb::Channel {
+            settings: Some(pb::ChannelSettings {
+                psk: secret.clone(),
+                ..pb::ChannelSettings::default()
+            }),
+            ..pb::Channel::default()
+        }),
+        V::Config(pb::Config {
+            payload_variant: Some(pb::config::PayloadVariant::Security(pb::config::SecurityConfig {
+                private_key: secret.clone(),
+                ..pb::config::SecurityConfig::default()
+            })),
+        }),
+        V::Config(pb::Config {
+            payload_variant: Some(pb::config::PayloadVariant::Network(pb::config::NetworkConfig {
+                wifi_psk: text.clone(),
+                ..pb::config::NetworkConfig::default()
+            })),
+        }),
+        V::ModuleConfig(pb::ModuleConfig {
+            payload_variant: Some(pb::module_config::PayloadVariant::Mqtt(pb::module_config::MqttConfig {
+                password: text.clone(),
+                ..pb::module_config::MqttConfig::default()
+            })),
+        }),
+    ];
+    for variant in msgs.drain(..) {
+        let mut msg = from_radio(variant);
+        scrub(&mut msg);
+        let shown = format!("{msg:?}");
+        assert!(
+            !shown.contains(&text) && !shown.contains(&format!("{:?}", &secret[..8])[1..20]),
+            "{shown}"
+        );
+    }
+}

@@ -91,7 +91,9 @@ The protobufs as generated in the `meshtastic` crate 0.1.9 (protobufs commit `cb
 - **Node info heard over the mesh is unauthenticated:** anyone can send a `NODEINFO_APP` packet claiming any node
   number with any key. The radio applies its own rules before a key enters its node database; the helper takes keys
   only from the radio's own node list (`FromRadio.node_info`) and from a PKC message's decryption key, never from a
-  node info packet, so a forged one cannot replace a known key or pin a direct message to the wrong one.
+  node info packet, so a forged one cannot replace a known key or pin a direct message to the wrong one. **Only the
+  key is protected:** a forged node info still renames a known node and changes its role, in the helper as in the
+  firmware's own node database, so a name or role is never evidence of who a node is.
 - **2.8 signs broadcasts** with the identity key (XEdDSA, `Data.xeddsa_signature`; the 2.8 post). The crate's types
   predate the field, so the helper does not see it; a signed channel message is a later mark for mr-moqui to weigh.
 

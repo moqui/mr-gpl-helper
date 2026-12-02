@@ -110,6 +110,31 @@ impl Node {
     }
 }
 
+/// Zeroes the secrets a `FromRadio` can carry: a channel's PSK, the radio's private key, the Wi-Fi and MQTT
+/// passwords. Every message is scrubbed before it is used or dropped, whether the session reads it or not. Best
+/// effort: it reaches the decoded message, not what an allocator held before.
+pub fn scrub(msg: &mut pb::FromRadio) {
+    use pb::from_radio::PayloadVariant as V;
+    match msg.payload_variant.as_mut() {
+        Some(V::Channel(channel)) => {
+            if let Some(settings) = channel.settings.as_mut() {
+                settings.psk.zeroize();
+            }
+        }
+        Some(V::Config(config)) => match config.payload_variant.as_mut() {
+            Some(pb::config::PayloadVariant::Security(security)) => security.private_key.zeroize(),
+            Some(pb::config::PayloadVariant::Network(network)) => network.wifi_psk.zeroize(),
+            _ => {}
+        },
+        Some(V::ModuleConfig(module)) => {
+            if let Some(pb::module_config::PayloadVariant::Mqtt(mqtt)) = module.payload_variant.as_mut() {
+                mqtt.password.zeroize();
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Where a `User` came from, which decides whether its key is taken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum KeySource {
@@ -176,8 +201,9 @@ impl Default for Radio {
 
 impl Radio {
     /// What `msg` means; `ready` once the handshake is done (before it, nodes are the radio's list, not news).
-    pub fn apply(&mut self, msg: pb::FromRadio, ready: bool, now: u64) -> Vec<Effect> {
+    pub fn apply(&mut self, mut msg: pb::FromRadio, ready: bool, now: u64) -> Vec<Effect> {
         use pb::from_radio::PayloadVariant as V;
+        scrub(&mut msg);
         let Some(variant) = msg.payload_variant else {
             return Vec::new();
         };
@@ -199,10 +225,7 @@ impl Radio {
                 self.config(config);
                 Vec::new()
             }
-            V::Channel(mut channel) => {
-                if let Some(settings) = channel.settings.as_mut() {
-                    settings.psk.zeroize();
-                }
+            V::Channel(channel) => {
                 self.channel(&channel);
                 Vec::new()
             }
@@ -224,14 +247,8 @@ impl Radio {
                 warn!("the radio says: {}", cut(&note.message, 160));
                 Vec::new()
             }
-            V::ModuleConfig(mut module) => {
-                // Not kept; the MQTT password zeroed before it goes.
-                if let Some(pb::module_config::PayloadVariant::Mqtt(mqtt)) = module.payload_variant.as_mut() {
-                    mqtt.password.zeroize();
-                }
-                Vec::new()
-            }
-            // Its debug log, files, MQTT proxying and the rest are not ours to carry.
+            // Its debug log, module settings (the MQTT password scrubbed), files, MQTT proxying and the rest are not
+            // ours to carry.
             _ => Vec::new(),
         }
     }
@@ -255,14 +272,10 @@ impl Radio {
                     limit => limit.min(7),
                 };
             }
-            Some(C::Security(mut security)) => {
-                if security.public_key.len() == 32 {
-                    self.own_key = Some(security.public_key.clone());
-                }
-                // Never kept, never logged.
-                security.private_key.zeroize();
+            // Its private key was scrubbed already; only the public key is kept.
+            Some(C::Security(security)) if security.public_key.len() == 32 => {
+                self.own_key = Some(security.public_key);
             }
-            Some(C::Network(mut network)) => network.wifi_psk.zeroize(),
             _ => {}
         }
     }
@@ -470,10 +483,14 @@ impl Radio {
         } else {
             None
         };
+        // The key the radio decrypted with is the sender's, so it is ours for the node too; a change is news.
+        let mut changed = None;
         if public_key.is_some() {
-            // The key the radio decrypted with is the sender's, so it is ours for the node too.
             if let Some(node) = self.nodes.get_mut(&packet.from) {
-                node.public_key = Some(packet.public_key.clone());
+                if node.public_key.as_deref() != Some(packet.public_key.as_slice()) {
+                    node.public_key = Some(packet.public_key.clone());
+                    changed = Some(node.contact());
+                }
             }
         }
         let text = String::from_utf8_lossy(&data.payload);
@@ -493,7 +510,11 @@ impl Radio {
         if !ready {
             debug!("a message from {} before the handshake ended", address(packet.from));
         }
-        vec![Effect::Event(proto::FromHelper::Message(message))]
+        let mut effects = vec![Effect::Event(proto::FromHelper::Message(message))];
+        if let Some(contact) = changed {
+            effects.push(Effect::Event(proto::FromHelper::Node(contact)));
+        }
+        effects
     }
 
     /// Our identity, once the radio has said its node number.

@@ -79,8 +79,10 @@ when its standard input closes. The facts it rests on, and what is still to be c
 - `set_position` sets the radio's fixed position; its `precision_m` is not sent (the radio blurs what it broadcasts
   by its own channel settings).
 
-Nothing secret reaches mr-moqui or the log: the channel keys and the radio's private key, which the radio sends
-during its handshake, are zeroed and dropped, and message text is never logged.
+Nothing secret reaches mr-moqui or the log: the channel keys, the radio's private key and the Wi-Fi and MQTT
+passwords, which the radio sends during its handshake, are dropped, and message text is never logged. They are also
+zeroed in the helper's memory, as a best effort: the frames and the decoded messages are, but not every copy an
+allocator or a library may have made on the way.
 
 Meshtastic® is a registered trademark of Meshtastic LLC. Meshtastic software components are released under various
 licenses, see GitHub for details. No warranty is provided - use at your own risk.
