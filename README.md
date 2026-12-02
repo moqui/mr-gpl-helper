@@ -1,2 +1,77 @@
 # mr-gpl-helper
-Helper extension for mr-moqui with GPL and other viral term licensed dependencies
+
+Helper programs for [mr-moqui](https://github.com/moqui/mr-moqui) that carry GPL and similarly licensed dependencies,
+kept out of mr-moqui's own binaries. mr-moqui is CC0 and never links GPL code; where a feature needs a GPL library
+(a radio's client API, for one), the code that links it lives here, in one binary with a subcommand per helper, and
+mr-moqui runs it as a separate process.
+
+Helpers:
+
+- [`meshtastic`](#meshtastic): a radio running Meshtastic, over USB serial or TCP, for Chat's Mesh.
+
+## The GPL boundary
+
+- This repository is **GPL-3.0** ([LICENSE](LICENSE)); so is every binary built from it.
+- mr-moqui **starts the helper as a program** and talks to it over standard input and output in JSON lines; it never
+  links it. The helper's standard error is its log.
+- The protocol is mr-moqui's (CC0): the types come from mr-moqui's `moqui-mesh` crate (`helper::proto`, feature
+  `helper-proto`), which this program links, so both sides share one definition. A CC0 crate may be linked into GPL
+  code; nothing flows the other way. See mr-moqui's `docs/interfaces/Mesh-Helper.md`.
+- `deny.toml` lists the licences allowed here, all GPL-3.0-compatible: `cargo deny check licenses`.
+
+## Install
+
+The operator installs it; mr-moqui's packages do not bundle it.
+
+```sh
+cargo install --git https://github.com/moqui/mr-gpl-helper
+```
+
+Release binaries will follow. mr-moqui finds it by its conf setting `chat/mesh@helper-command`, by default
+`mr-gpl-helper` on the `PATH`.
+
+## Build and test
+
+```sh
+cargo build --release
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+cargo deny check licenses
+```
+
+The toolchain is pinned in `rust-toolchain.toml`, matching mr-moqui's. `moqui-mesh` is a path dependency on a
+sibling checkout of mr-moqui (`../mr-moqui-base`) until mr-moqui's master is pushed; it then becomes a git
+dependency pinned to a mr-moqui revision.
+
+## meshtastic
+
+```sh
+mr-gpl-helper meshtastic --serial /dev/ttyACM0
+mr-gpl-helper meshtastic --tcp 192.168.1.40          # port 4403 by default
+mr-gpl-helper meshtastic --tcp radio.local:4403 --ack-timeout 90 -v
+```
+
+- `--serial <path>`: the radio's USB serial port, at 115,200 baud. `--tcp <host[:port]>`: its Wi-Fi or Ethernet API
+  port. One of the two.
+- `--ack-timeout <secs>`: how long a direct message waits for its acknowledgement (default 120).
+- `-v`, `--verbose`: debug lines in the log too.
+- Exit status: 0 when its standard input closed or mr-moqui said `shutdown`, 1 for bad arguments, 2 when mr-moqui's
+  hello named no protocol version it speaks, 3 when its standard output closed.
+
+It connects, asks the radio for its configuration and node list, and then translates between the radio's client API
+and mr-moqui's helper protocol: the radio's identity (node number as `!xxxxxxxx`, names, public key), its nodes as
+contacts, its channels (index, name and role, never a key), text messages each way (direct, with PKC when the
+recipient's key is known, and on a channel), delivery outcomes from the mesh's acknowledgements, positions, device
+metrics, and the radio's name and fixed position. A lost link is reported and reconnected with backoff. It exits
+when its standard input closes. The facts it rests on, and what is still to be checked on a radio, are in
+[docs/meshtastic-facts.md](docs/meshtastic-facts.md).
+
+Nothing secret reaches mr-moqui or the log: the channel keys and the radio's private key, which the radio sends
+during its handshake, are zeroed and dropped, and message text is never logged.
+
+Meshtastic® is a registered trademark of Meshtastic LLC. Meshtastic software components are released under various
+licenses, see GitHub for details. No warranty is provided - use at your own risk.
+
+The subcommand's name, `meshtastic`, says what the radio runs, as descriptive use; it is not the name of this program
+or of any product of ours.

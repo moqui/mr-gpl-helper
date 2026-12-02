@@ -1,0 +1,41 @@
+# mr-gpl-helper: helper programs that carry GPL and similarly licensed dependencies, kept out of mr-moqui's binaries.
+# One binary with a subcommand per helper; mr-moqui starts it and speaks JSON lines to it over stdin and stdout
+# (mr-moqui's docs/interfaces/Mesh-Helper.md).
+
+[workspace]
+resolver = "2"
+
+[package]
+name = "mr-gpl-helper"
+description = "Helper programs for mr-moqui that carry GPL dependencies: a radio running Meshtastic over serial or TCP."
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+repository = "https://github.com/moqui/mr-gpl-helper"
+publish = false
+
+[features]
+# The fake radio (src/meshtastic/fake.rs) for this crate's integration tests.
+fake = []
+
+[dependencies]
+# The helper protocol's types, from mr-moqui (CC0): moqui-mesh's helper::proto alone, with default features off.
+# By path while mr-moqui's master is not pushed; it becomes a git dependency pinned to a mr-moqui revision then:
+#   moqui-mesh = { git = "https://github.com/moqui/mr-moqui", rev = "...", default-features = false, features = ["helper-proto"] }
+moqui-mesh = { path = "../mr-moqui-base/crates/moqui-mesh", default-features = false, features = ["helper-proto"] }
+# The radio's client API types, generated from meshtastic/protobufs (GPL-3.0) and shipped in the crate, so the build
+# needs no protoc. Default features off: the types only, not its Tokio client (docs/meshtastic-facts.md, the client).
+meshtastic = { version = "0.1.9", default-features = false }
+prost = "0.14"
+argh = "0.1"
+# USB radios. Default features off so libudev (a C library) is not linked, as mr-moqui does.
+serialport = { version = "4.7", default-features = false }
+
+[dev-dependencies]
+mr-gpl-helper = { path = ".", features = ["fake"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
