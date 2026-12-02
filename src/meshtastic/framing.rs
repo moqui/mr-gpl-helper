@@ -16,6 +16,8 @@
 //! `0x94` and looks again from the next byte, as the firmware does. Bytes between frames are the radio's debug text
 //! on a serial port; they are counted and dropped, never logged (they may hold anything).
 
+use zeroize::Zeroize;
+
 /// The first framing byte.
 pub const START1: u8 = 0x94;
 /// The second framing byte; also the wake byte a client sends a serial radio before it starts.
@@ -37,14 +39,31 @@ pub fn encode(payload: &[u8]) -> Option<Vec<u8>> {
     Some(frame)
 }
 
-/// Frames out of bytes as they come, holding at most one header and [`MAX_FRAME`] bytes.
-#[derive(Debug, Default)]
+/// Frames out of bytes as they come, holding at most one header and [`MAX_FRAME`] bytes, in one buffer made once (so
+/// no copy of a frame is left behind in memory a growing buffer gave back).
+#[derive(Debug)]
 pub struct Decoder {
     buf: Vec<u8>,
     /// Bytes dropped outside frames since the last [`Decoder::take_dropped`].
     dropped: usize,
     /// Headers refused for a length over [`MAX_FRAME`].
     corrupt: usize,
+}
+
+impl Default for Decoder {
+    fn default() -> Decoder {
+        Decoder {
+            buf: Vec::with_capacity(HEADER + MAX_FRAME),
+            dropped: 0,
+            corrupt: 0,
+        }
+    }
+}
+
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        self.buf.zeroize();
+    }
 }
 
 impl Decoder {
@@ -99,8 +118,7 @@ impl Decoder {
                 if self.buf.len() == HEADER + self.len() {
                     frames.push(self.buf[HEADER..].to_vec());
                     // The payload may hold secrets (a channel's key in a config frame): zero it before it goes.
-                    self.buf.fill(0);
-                    self.buf.clear();
+                    self.buf.zeroize();
                 }
             }
         }

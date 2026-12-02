@@ -49,6 +49,8 @@ pub struct Options {
     /// How long a radio that answers heartbeats may say nothing before the link is taken as lost (well over
     /// `heartbeat`).
     pub silence: Duration,
+    /// How long a link stays up before the reconnect backoff starts again from `backoff_min`.
+    pub stable: Duration,
     /// The first and the longest wait before a reconnect; it doubles between them.
     pub backoff_min: Duration,
     pub backoff_max: Duration,
@@ -62,6 +64,7 @@ impl Default for Options {
             handshake_timeout: Duration::from_secs(30),
             heartbeat: Duration::from_secs(60),
             silence: Duration::from_secs(200),
+            stable: Duration::from_secs(60),
             backoff_min: Duration::from_secs(1),
             backoff_max: Duration::from_secs(60),
         }

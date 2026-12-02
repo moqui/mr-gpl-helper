@@ -121,5 +121,7 @@ fn garbage_never_panics_and_stays_bounded() {
             assert!(frame.len() <= MAX_FRAME);
         }
         assert!(decoder.buf.len() <= HEADER + MAX_FRAME);
+        // The one buffer made at the start, never grown or given back.
+        assert_eq!(decoder.buf.capacity(), HEADER + MAX_FRAME);
     }
 }

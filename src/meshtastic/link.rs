@@ -16,6 +16,8 @@
 
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// The radio's TCP port when none is given.
@@ -23,12 +25,19 @@ pub const DEFAULT_TCP_PORT: u16 = 4403;
 /// The serial port's speed.
 pub const SERIAL_BAUD: u32 = 115_200;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a write to a TCP radio may block before the link is taken as lost.
+pub const TCP_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often a serial read wakes to see whether its link was closed.
+pub const SERIAL_READ_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Closes a link from another thread.
+pub type Closer = Box<dyn FnOnce() + Send>;
 
 /// An open link: its two halves, and a way to close it from another thread so a blocked read returns.
 pub struct Link {
     pub reader: Box<dyn Read + Send>,
     pub writer: Box<dyn Write + Send>,
-    pub closer: Option<Box<dyn FnOnce() + Send>>,
+    pub closer: Option<Closer>,
     /// Whether to send the wake bytes first (a serial radio may be asleep, or mid-frame from a client before us).
     pub wake: bool,
 }
@@ -109,9 +118,16 @@ impl Connector for TcpConnector {
     }
 }
 
+/// A TCP stream set up for a radio: no Nagle delay, and a write that cannot block for ever on a radio that stopped
+/// reading.
+pub fn prepare_tcp(stream: &TcpStream) -> io::Result<()> {
+    stream.set_nodelay(true)?;
+    stream.set_write_timeout(Some(TCP_WRITE_TIMEOUT))
+}
+
 /// A link over a connected TCP stream.
 pub fn tcp_link(stream: TcpStream) -> io::Result<Link> {
-    stream.set_nodelay(true)?;
+    prepare_tcp(&stream)?;
     let writer = stream.try_clone()?;
     let closer = stream.try_clone()?;
     Ok(Link {
@@ -137,22 +153,48 @@ impl SerialConnector {
 
 impl Connector for SerialConnector {
     fn connect(&self) -> io::Result<Link> {
-        // The read timeout only wakes the reader now and then; a timeout is not an error (see [`read_some`]).
+        // The read timeout wakes the reader now and then to see whether the link was closed; a timeout is not an
+        // error (see [`read_some`]). The port is opened exclusive, so the reader must end and drop its handle before
+        // a reconnect can open it again: closing the link sets the stop flag it checks (`stoppable`).
         let port = serialport::new(&self.path, SERIAL_BAUD)
-            .timeout(Duration::from_millis(500))
+            .timeout(SERIAL_READ_TIMEOUT)
             .open()
             .map_err(io::Error::other)?;
         let writer = port.try_clone().map_err(io::Error::other)?;
+        let (reader, closer) = stoppable(port);
         Ok(Link {
-            reader: Box::new(port),
+            reader,
             writer: Box::new(writer),
-            closer: None,
+            closer: Some(closer),
             wake: true,
         })
     }
 
     fn describe(&self) -> String {
         format!("serial {}", self.path)
+    }
+}
+
+/// A reader that reads as ended once its closer runs: for a link with no shutdown of its own (a serial port), whose
+/// reads time out now and then so the stop is seen within one timeout.
+pub fn stoppable<R: Read + Send + 'static>(reader: R) -> (Box<dyn Read + Send>, Closer) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    let closer: Closer = Box::new(move || flag.store(true, Ordering::SeqCst));
+    (Box::new(StopReader { inner: reader, stop }), closer)
+}
+
+struct StopReader<R> {
+    inner: R,
+    stop: Arc<AtomicBool>,
+}
+
+impl<R: Read> Read for StopReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.stop.load(Ordering::SeqCst) {
+            return Ok(0);
+        }
+        self.inner.read(buf)
     }
 }
 
@@ -187,5 +229,23 @@ mod tests {
         assert!(parse("host:notaport").is_err());
         assert!(parse("host:0").is_err());
         assert!(parse("").is_err());
+    }
+
+    #[test]
+    fn tcp_writes_time_out() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        prepare_tcp(&stream).unwrap();
+        assert_eq!(stream.write_timeout().unwrap(), Some(TCP_WRITE_TIMEOUT));
+        assert!(stream.nodelay().unwrap());
+    }
+
+    #[test]
+    fn a_stopped_reader_reads_as_ended() {
+        let (mut reader, closer) = stoppable(io::repeat(7));
+        let mut buf = [0u8; 4];
+        assert_eq!(reader.read(&mut buf).unwrap(), 4);
+        closer();
+        assert_eq!(reader.read(&mut buf).unwrap(), 0);
     }
 }

@@ -88,6 +88,10 @@ The protobufs as generated in the `meshtastic` crate 0.1.9 (protobufs commit `cb
   copies **the key it decrypted with** into `MeshPacket.public_key` before the packet goes to the client. The helper
   marks a message `pkc` only when it is a direct message to us with `pki_encrypted` and a 32-byte `public_key`, and
   carries that key; a channel message, and a direct message under a channel's key, is never `pkc`.
+- **Node info heard over the mesh is unauthenticated:** anyone can send a `NODEINFO_APP` packet claiming any node
+  number with any key. The radio applies its own rules before a key enters its node database; the helper takes keys
+  only from the radio's own node list (`FromRadio.node_info`) and from a PKC message's decryption key, never from a
+  node info packet, so a forged one cannot replace a known key or pin a direct message to the wrong one.
 - **2.8 signs broadcasts** with the identity key (XEdDSA, `Data.xeddsa_signature`; the 2.8 post). The crate's types
   predate the field, so the helper does not see it; a signed channel message is a later mark for mr-moqui to weigh.
 
@@ -119,6 +123,10 @@ The protobufs as generated in the `meshtastic` crate 0.1.9 (protobufs commit `cb
   rebroadcast our packet: it stops the retries and reports a `NONE` from our own node number
   (`ReliableRouter.cpp`). **A NAK** is an `error_reason` other than `NONE`, most often `MAX_RETRANSMIT` from our own
   radio after its retries.
+- **Acknowledgements are forgeable.** Packet ids travel in the clear in the header, so anyone holding a channel key
+  our radio accepts (the default key is public) can send a `NONE` answer for our packet id before the real one.
+  2.8 adds an acknowledgement proof for PKC direct messages (`ReliableRouter.cpp`), which the crate's types do not
+  carry yet. A `delivered` is the mesh's word, not proof of receipt.
 - **The routing errors** (`Routing.Error`): `NONE` 0, `NO_ROUTE` 1, `GOT_NAK` 2, `TIMEOUT` 3, `NO_INTERFACE` 4,
   `MAX_RETRANSMIT` 5, `NO_CHANNEL` 6, `TOO_LARGE` 7, `NO_RESPONSE` 8, `DUTY_CYCLE_LIMIT` 9, `BAD_REQUEST` 32,
   `NOT_AUTHORIZED` 33, `PKI_FAILED` 34, `PKI_UNKNOWN_PUBKEY` 35, `ADMIN_BAD_SESSION_KEY` 36,

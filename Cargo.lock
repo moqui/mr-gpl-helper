@@ -272,6 +272,7 @@ dependencies = [
  "mr-gpl-helper",
  "prost",
  "serialport",
+ "zeroize",
 ]
 
 [[package]]

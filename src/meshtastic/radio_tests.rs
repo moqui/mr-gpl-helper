@@ -487,3 +487,69 @@ fn msg_len(packet: &pb::MeshPacket) -> usize {
     .encode_to_vec()
     .len()
 }
+
+#[test]
+fn mqtt_messages_are_never_pkc() {
+    let mut radio = radio();
+    let mut packet = text_packet(ALICE, ME, "via a broker");
+    packet.pki_encrypted = true;
+    packet.public_key = key(2);
+    packet.via_mqtt = true;
+    let lines = events(apply_packet(&mut radio, packet));
+    let proto::FromHelper::Message(message) = &lines[0] else {
+        panic!("{lines:?}");
+    };
+    assert!(!message.pkc);
+    assert_eq!(message.public_key, None);
+}
+
+#[test]
+fn mesh_node_info_never_replaces_a_key() {
+    let mut radio = radio();
+    let user = pb::User {
+        long_name: "Mallory".to_string(),
+        public_key: key(0x66),
+        ..pb::User::default()
+    };
+    let packet = pb::MeshPacket {
+        from: ALICE,
+        to: BROADCAST,
+        payload_variant: Some(pb::mesh_packet::PayloadVariant::Decoded(pb::Data {
+            portnum: pb::PortNum::NodeinfoApp as i32,
+            payload: user.encode_to_vec(),
+            ..pb::Data::default()
+        })),
+        ..pb::MeshPacket::default()
+    };
+    apply_packet(&mut radio, packet);
+    assert_eq!(radio.key_of(ALICE), Some(key(2)));
+}
+
+#[test]
+fn passwords_and_keys_in_configuration_are_not_kept() {
+    let mut radio = Radio::default();
+    let wifi = format!("{}{}", "wifi-", "pass-for-test");
+    let mqtt = format!("{}{}", "mqtt-", "pass-for-test");
+    radio.apply(
+        from_radio(pb::from_radio::PayloadVariant::Config(pb::Config {
+            payload_variant: Some(pb::config::PayloadVariant::Network(pb::config::NetworkConfig {
+                wifi_psk: wifi.clone(),
+                ..pb::config::NetworkConfig::default()
+            })),
+        })),
+        false,
+        0,
+    );
+    radio.apply(
+        from_radio(pb::from_radio::PayloadVariant::ModuleConfig(pb::ModuleConfig {
+            payload_variant: Some(pb::module_config::PayloadVariant::Mqtt(pb::module_config::MqttConfig {
+                password: mqtt.clone(),
+                ..pb::module_config::MqttConfig::default()
+            })),
+        })),
+        false,
+        0,
+    );
+    let kept = format!("{radio:?}");
+    assert!(!kept.contains(&wifi) && !kept.contains(&mqtt));
+}

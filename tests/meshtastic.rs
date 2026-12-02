@@ -40,6 +40,7 @@ fn options() -> Options {
         handshake_timeout: Duration::from_secs(2),
         heartbeat: Duration::from_millis(150),
         silence: Duration::from_secs(5),
+        stable: Duration::from_secs(60),
         backoff_min: Duration::from_millis(50),
         backoff_max: Duration::from_millis(200),
     }
@@ -767,4 +768,218 @@ fn binary_refuses_bad_arguments() {
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("--serial"));
+}
+
+fn link_line(helper: &mut Helper) -> proto::LinkState {
+    match helper.wait_for(|line| matches!(line, FromHelper::Link(_))) {
+        FromHelper::Link(link) => link,
+        _ => unreachable!(),
+    }
+}
+
+fn contacts(helper: &mut Helper) -> Vec<proto::Contact> {
+    let id = helper.send(Command::ListContacts);
+    match helper.answer(id) {
+        FromHelper::Contacts(contacts) => contacts.contacts,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A serial port is exclusive and has no shutdown: after a radio goes silent, the helper must stop its reader and
+/// drop the port, or every reconnect finds it busy.
+#[cfg(unix)]
+#[test]
+fn serial_style_reconnect_after_silence() {
+    let radio = FakeRadio::new(FakeConfig::standard());
+    let mut helper = Helper::start(
+        radio.exclusive_connector(),
+        Options {
+            heartbeat: Duration::from_millis(100),
+            silence: Duration::from_millis(500),
+            ..options()
+        },
+    );
+    helper.hello();
+    assert!(link_line(&mut helper).up);
+    thread::sleep(Duration::from_millis(250));
+    radio.set_mute(true);
+    let down = link_line(&mut helper);
+    assert_eq!(down.reason.as_deref(), Some("the radio stopped answering"));
+    radio.set_mute(false);
+    assert!(link_line(&mut helper).up);
+    assert!(radio.connections() >= 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn serial_style_reconnect_after_handshake_timeout() {
+    let radio = FakeRadio::new(FakeConfig::standard());
+    radio.set_mute(true);
+    let mut helper = Helper::start(
+        radio.exclusive_connector(),
+        Options {
+            handshake_timeout: Duration::from_millis(300),
+            ..options()
+        },
+    );
+    helper.hello();
+    let down = link_line(&mut helper);
+    assert!(!down.up);
+    assert_eq!(
+        down.reason.as_deref(),
+        Some("the radio did not finish sending its configuration in time")
+    );
+    radio.set_mute(false);
+    assert!(link_line(&mut helper).up);
+}
+
+/// A node info packet heard over the mesh is unauthenticated: its key never replaces the one the radio's own node
+/// list gave, never pins a direct message, and a first-seen one is not reported.
+#[test]
+fn mesh_node_info_keys_are_not_taken() {
+    let radio = FakeRadio::new(FakeConfig::standard());
+    let mut helper = Helper::ready(&radio);
+    let node_info = |from: u32, key: Vec<u8>| pb::MeshPacket {
+        from,
+        to: u32::MAX,
+        id: 0x7777_0000 ^ from,
+        payload_variant: Some(pb::mesh_packet::PayloadVariant::Decoded(pb::Data {
+            portnum: pb::PortNum::NodeinfoApp as i32,
+            payload: prost::Message::encode_to_vec(&pb::User {
+                id: format!("!{from:08x}"),
+                long_name: "Not Alice".to_string(),
+                short_name: "NA".to_string(),
+                public_key: key,
+                ..pb::User::default()
+            }),
+            ..pb::Data::default()
+        })),
+        ..pb::MeshPacket::default()
+    };
+    let attacker_key = fake::test_key(0x66);
+    assert!(radio.inject_packet(node_info(ALICE, attacker_key.clone())));
+    let FromHelper::Node(node) = helper.wait_for(|line| matches!(line, FromHelper::Node(_))) else {
+        unreachable!()
+    };
+    assert_eq!(node.address, "!11112222");
+    assert_eq!(
+        node.public_key,
+        Some(hex(&fake::test_key(0x30))),
+        "the radio's key stays"
+    );
+    let id = helper.send(direct(ALICE, "who are you", false));
+    let took = accepted(helper.answer(id));
+    let packet = radio
+        .packets()
+        .into_iter()
+        .find(|packet| Some(packet.id) == took.packet_id)
+        .unwrap();
+    assert_eq!(packet.public_key, fake::test_key(0x30), "pinned to the radio's key");
+
+    // A node first heard this way: named, but no key reported.
+    assert!(radio.inject_packet(node_info(0x5555_6666, attacker_key.clone())));
+    let FromHelper::Node(node) = helper.wait_for(|line| matches!(line, FromHelper::Node(_))) else {
+        unreachable!()
+    };
+    assert_eq!(node.address, "!55556666");
+    assert_eq!(node.public_key, None);
+    let output = helper.all_output();
+    assert!(!output.contains(&hex(&attacker_key)));
+
+    // The key a PKC message was decrypted with is the sender's: the keyless repeater gains it.
+    let mut packet = fake::text_from(REPEATER, ME, 0, "keyed now");
+    packet.pki_encrypted = true;
+    packet.public_key = fake::test_key(0x50);
+    assert!(radio.inject_packet(packet));
+    assert!(helper.message().pkc);
+    let repeater = contacts(&mut helper)
+        .into_iter()
+        .find(|contact| contact.address == "!33334444")
+        .unwrap();
+    assert_eq!(repeater.public_key, Some(hex(&fake::test_key(0x50))));
+}
+
+/// The backoff grows while the link keeps dropping right after it comes up (another client taking the radio over
+/// TCP), and starts again once the link has stayed up.
+#[test]
+fn backoff_resets_only_after_a_stable_link() {
+    let radio = FakeRadio::new(FakeConfig::standard());
+    let mut helper = Helper::ready_with(
+        &radio,
+        Options {
+            backoff_min: Duration::from_millis(200),
+            backoff_max: Duration::from_secs(5),
+            stable: Duration::from_millis(300),
+            ..options()
+        },
+    );
+    let bounce = |helper: &mut Helper| {
+        radio.drop_link();
+        assert!(!link_line(helper).up);
+        let start = Instant::now();
+        assert!(link_line(helper).up);
+        start.elapsed()
+    };
+    let first = bounce(&mut helper);
+    assert!(first >= Duration::from_millis(190), "{first:?}");
+    let second = bounce(&mut helper);
+    assert!(second >= Duration::from_millis(390), "{second:?}");
+    // Up past `stable`: the next wait is back to the first (200 ms), not 800 ms.
+    thread::sleep(Duration::from_millis(600));
+    let third = bounce(&mut helper);
+    assert!(third < Duration::from_millis(700), "{third:?}");
+}
+
+/// After a reconnect the helper knows only what the radio now says: here another radio on the same port.
+#[test]
+fn a_reconnect_forgets_the_radio_before() {
+    let radio = FakeRadio::new(FakeConfig::standard());
+    let mut helper = Helper::ready_with(
+        &radio,
+        Options {
+            backoff_min: Duration::from_millis(100),
+            ..options()
+        },
+    );
+    assert_eq!(contacts(&mut helper).len(), 2);
+    let mut other = FakeConfig::standard();
+    other.my_num = 0x0f0f_0f0f;
+    other.long_name = "Spare Radio".to_string();
+    other.public_key = fake::test_key(0x77);
+    other.nodes.clear();
+    radio.set_config(other);
+    radio.drop_link();
+    assert!(!link_line(&mut helper).up);
+    let up = link_line(&mut helper);
+    let identity = up.identity.unwrap();
+    assert_eq!(identity.address, "!0f0f0f0f");
+    assert_eq!(identity.public_key, Some(hex(&fake::test_key(0x77))));
+    assert!(contacts(&mut helper).is_empty(), "no node of the radio before");
+}
+
+/// A send taken as accepted because its queue status was late, then refused: its delivery says so.
+#[test]
+fn late_refusal_is_the_delivery() {
+    let mut config = FakeConfig::standard();
+    config.queue_status = false;
+    config.ack = AckMode::Silent;
+    let radio = FakeRadio::new(config);
+    let mut helper = Helper::ready(&radio);
+    let id = helper.send(direct(ALICE, "late", true));
+    let took = accepted(helper.answer(id));
+    assert!(radio.inject(pb::FromRadio {
+        id: 0,
+        payload_variant: Some(pb::from_radio::PayloadVariant::QueueStatus(pb::QueueStatus {
+            res: pb::routing::Error::PkiSendFailPublicKey as i32,
+            free: 15,
+            maxlen: 16,
+            mesh_packet_id: took.packet_id.unwrap(),
+        })),
+    }));
+    let delivery = helper.delivery(id);
+    assert_eq!(delivery.outcome, Outcome::Failed);
+    assert_eq!(
+        delivery.reason.as_deref(),
+        Some("refused by the radio: PKI_SEND_FAIL_PUBLIC_KEY")
+    );
 }

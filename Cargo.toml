@@ -30,6 +30,8 @@ prost = "0.14"
 argh = "0.1"
 # USB radios. Default features off so libudev (a C library) is not linked, as mr-moqui does.
 serialport = { version = "4.7", default-features = false }
+# Secret buffers (frames, channel keys, the radio's private key, passwords) zeroed before they are freed.
+zeroize = "1"
 
 [dev-dependencies]
 mr-gpl-helper = { path = ".", features = ["fake"] }

@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, HashMap};
 use meshtastic::protobufs as pb;
 use moqui_mesh::helper::proto;
 use prost::Message;
+use zeroize::Zeroize;
 
 use crate::log::cut;
 use crate::{debug, warn};
@@ -94,16 +95,28 @@ impl Node {
         }
     }
 
-    fn set_user(&mut self, user: &pb::User) {
+    /// Names and role from a `User`; its key only when `key` says it comes from the radio's own node list. A
+    /// `User` heard over the mesh is unauthenticated: anyone can send one for any node number, so its key is never
+    /// taken (it would show in a `node` event and pin our direct messages to the wrong key).
+    fn set_user(&mut self, user: &pb::User, key: KeySource) {
         self.long_name = name(&user.long_name);
         self.short_name = short_name(&user.short_name);
-        if user.public_key.len() == 32 {
+        if key == KeySource::RadioNodeList && user.public_key.len() == 32 {
             self.public_key = Some(user.public_key.clone());
         }
         self.role = pb::config::device_config::Role::try_from(user.role)
             .ok()
             .map(|role| role.as_str_name().to_ascii_lowercase());
     }
+}
+
+/// Where a `User` came from, which decides whether its key is taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeySource {
+    /// The radio's own node list (`FromRadio.node_info`): the keys it encrypts and decrypts with.
+    RadioNodeList,
+    /// A node info packet heard over the mesh: unauthenticated.
+    Mesh,
 }
 
 /// A channel: never its key.
@@ -188,7 +201,7 @@ impl Radio {
             }
             V::Channel(mut channel) => {
                 if let Some(settings) = channel.settings.as_mut() {
-                    settings.psk.fill(0);
+                    settings.psk.zeroize();
                 }
                 self.channel(&channel);
                 Vec::new()
@@ -211,7 +224,14 @@ impl Radio {
                 warn!("the radio says: {}", cut(&note.message, 160));
                 Vec::new()
             }
-            // Its debug log, module settings, files, MQTT proxying and the rest are not ours to carry.
+            V::ModuleConfig(mut module) => {
+                // Not kept; the MQTT password zeroed before it goes.
+                if let Some(pb::module_config::PayloadVariant::Mqtt(mqtt)) = module.payload_variant.as_mut() {
+                    mqtt.password.zeroize();
+                }
+                Vec::new()
+            }
+            // Its debug log, files, MQTT proxying and the rest are not ours to carry.
             _ => Vec::new(),
         }
     }
@@ -240,8 +260,9 @@ impl Radio {
                     self.own_key = Some(security.public_key.clone());
                 }
                 // Never kept, never logged.
-                security.private_key.fill(0);
+                security.private_key.zeroize();
             }
+            Some(C::Network(mut network)) => network.wifi_psk.zeroize(),
             _ => {}
         }
     }
@@ -278,7 +299,7 @@ impl Radio {
             ..Node::default()
         });
         if let Some(user) = info.user.as_ref() {
-            node.set_user(user);
+            node.set_user(user, KeySource::RadioNodeList);
         }
         if let Some(position) = info.position.as_ref().and_then(position) {
             node.position = Some(position);
@@ -392,7 +413,7 @@ impl Radio {
                 let Some(node) = self.nodes.get_mut(&packet.from) else {
                     return Vec::new();
                 };
-                node.set_user(&user);
+                node.set_user(&user, KeySource::Mesh);
                 vec![Effect::Event(proto::FromHelper::Node(node.contact()))]
             }
             pb::PortNum::TelemetryApp => {
@@ -416,7 +437,7 @@ impl Radio {
         }
     }
 
-    fn text(&self, packet: &pb::MeshPacket, data: &pb::Data, ready: bool) -> Vec<Effect> {
+    fn text(&mut self, packet: &pb::MeshPacket, data: &pb::Data, ready: bool) -> Vec<Effect> {
         if data.emoji != 0 {
             // A reaction to another message: Mesh carries no reactions (plans/Chat-Mesh.md §1).
             debug!("a reaction from {} passed over", address(packet.from));
@@ -428,8 +449,15 @@ impl Radio {
         }
         // PKC only when the radio decrypted it with the sender's key, to our key, and says which key: then the
         // sender is bound to that key (Mesh-Helper.md, `pkc` is the trust mark). A direct message under a channel's
-        // key, and any channel message, is not PKC.
-        let public_key = if direct && packet.pki_encrypted {
+        // key, and any channel message, is not PKC. Nor is one that came through an MQTT gateway: it passed a broker
+        // and a node we know nothing of, and the mark is kept for what came over the air.
+        if direct && packet.pki_encrypted && packet.via_mqtt {
+            debug!(
+                "a PKC message from {} came over MQTT; not marked PKC",
+                address(packet.from)
+            );
+        }
+        let public_key = if direct && packet.pki_encrypted && !packet.via_mqtt {
             let key = key_hex(&packet.public_key);
             if key.is_none() {
                 warn!(
@@ -442,6 +470,12 @@ impl Radio {
         } else {
             None
         };
+        if public_key.is_some() {
+            // The key the radio decrypted with is the sender's, so it is ours for the node too.
+            if let Some(node) = self.nodes.get_mut(&packet.from) {
+                node.public_key = Some(packet.public_key.clone());
+            }
+        }
         let text = String::from_utf8_lossy(&data.payload);
         let message = proto::Message {
             from: address(packet.from),

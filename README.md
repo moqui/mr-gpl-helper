@@ -67,6 +67,18 @@ metrics, and the radio's name and fixed position. A lost link is reported and re
 when its standard input closes. The facts it rests on, and what is still to be checked on a radio, are in
 [docs/meshtastic-facts.md](docs/meshtastic-facts.md).
 
+- **TCP takes the radio from others.** A radio serves one TCP client at a time, and a new one closes the last: the
+  stock app connecting over Wi-Fi takes the radio from the helper, and the helper's reconnect takes it back. The
+  reconnect backs off (1 s doubling to 60 s, reset only after a minute up) so the two do not fight every second;
+  run one client per radio.
+- **Trust in `pkc`.** A `pkc` message is one the radio decrypted with the sender's key, and the helper reports the
+  key the radio says. That is only as trustworthy as the link to the radio: USB serial is the trusted link; TCP has
+  no authentication or encryption, so over it `pkc` is as good as the LAN. A message that came through an MQTT
+  gateway is never `pkc`, and keys heard in node info over the mesh are never taken (only the radio's own node list
+  and a PKC message's decryption key are).
+- `set_position` sets the radio's fixed position; its `precision_m` is not sent (the radio blurs what it broadcasts
+  by its own channel settings).
+
 Nothing secret reaches mr-moqui or the log: the channel keys and the radio's private key, which the radio sends
 during its handshake, are zeroed and dropped, and message text is never logged.
 

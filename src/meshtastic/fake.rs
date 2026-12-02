@@ -19,8 +19,10 @@
 
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::Duration;
 
 use meshtastic::protobufs as pb;
 use prost::Message;
@@ -202,6 +204,17 @@ impl FakeRadio {
         Arc::new(PairConnector { radio: self.clone() })
     }
 
+    /// A connector that behaves as a serial port does: opened exclusive (a connect fails while any handle of the
+    /// last link is still open), no shutdown of its own, reads that time out now and then. The helper must stop its
+    /// reader by the link's closer and drop both halves before it can connect again.
+    #[cfg(unix)]
+    pub fn exclusive_connector(&self) -> Arc<dyn Connector> {
+        Arc::new(ExclusiveConnector {
+            radio: self.clone(),
+            open: Arc::new(AtomicUsize::new(0)),
+        })
+    }
+
     fn serve(&self, reader: Box<dyn Read + Send>, writer: Box<dyn Write + Send>, closer: Closer) {
         {
             let mut shared = self.lock();
@@ -296,6 +309,11 @@ impl FakeRadio {
     /// A radio that stops answering, its link still open.
     pub fn set_mute(&self, mute: bool) {
         self.lock().mute = mute;
+    }
+
+    /// What the radio is from its next handshake on: another radio on the same port, or this one reset.
+    pub fn set_config(&self, config: FakeConfig) {
+        self.lock().config = config;
     }
 
     pub fn set_ack(&self, ack: AckMode) {
@@ -518,5 +536,89 @@ impl Connector for PairConnector {
 
     fn describe(&self) -> String {
         "fake serial".to_string()
+    }
+}
+
+/// A serial-style port: exclusive, no shutdown, timed reads.
+#[cfg(unix)]
+struct ExclusiveConnector {
+    radio: FakeRadio,
+    /// The helper's handles of the current link still open.
+    open: Arc<AtomicUsize>,
+}
+
+#[cfg(unix)]
+impl Connector for ExclusiveConnector {
+    fn connect(&self) -> io::Result<Link> {
+        use std::os::unix::net::UnixStream;
+        if self.open.load(Ordering::SeqCst) > 0 {
+            return Err(io::Error::new(io::ErrorKind::ResourceBusy, "the port is busy"));
+        }
+        let (ours, theirs) = UnixStream::pair()?;
+        ours.set_read_timeout(Some(Duration::from_millis(50)))?;
+        let their_writer = theirs.try_clone()?;
+        let their_closer = theirs.try_clone()?;
+        self.radio.serve(
+            Box::new(theirs),
+            Box::new(their_writer),
+            Box::new(move || {
+                let _ = their_closer.shutdown(Shutdown::Both);
+            }),
+        );
+        let writer = Counted::new(ours.try_clone()?, &self.open);
+        let (reader, closer) = link::stoppable(Counted::new(ours, &self.open));
+        Ok(Link {
+            reader,
+            writer: Box::new(writer),
+            closer: Some(closer),
+            wake: true,
+        })
+    }
+
+    fn describe(&self) -> String {
+        "fake exclusive serial".to_string()
+    }
+}
+
+/// A handle counted while it is open.
+#[cfg(unix)]
+struct Counted<T> {
+    inner: T,
+    open: Arc<AtomicUsize>,
+}
+
+#[cfg(unix)]
+impl<T> Counted<T> {
+    fn new(inner: T, open: &Arc<AtomicUsize>) -> Counted<T> {
+        open.fetch_add(1, Ordering::SeqCst);
+        Counted {
+            inner,
+            open: open.clone(),
+        }
+    }
+}
+
+#[cfg(unix)]
+impl<T> Drop for Counted<T> {
+    fn drop(&mut self) {
+        self.open.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[cfg(unix)]
+impl<T: Read> Read for Counted<T> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+#[cfg(unix)]
+impl<T: Write> Write for Counted<T> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
     }
 }

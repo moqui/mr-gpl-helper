@@ -39,6 +39,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use meshtastic::protobufs as pb;
 use moqui_mesh::helper::proto::{self, Command, ErrorCode, FromHelper, ReadLine, Request};
 use prost::Message;
+use zeroize::Zeroize;
 
 use super::framing;
 use super::link::{self, Connector};
@@ -203,6 +204,8 @@ pub(super) struct Session {
     queue_free: Option<u32>,
     /// Whether this link's radio answers heartbeats, so its silence means something.
     heartbeats_answered: bool,
+    /// When the link last came up, until it has stayed up long enough (`Options::stable`) to reset the backoff.
+    up_since: Option<Instant>,
     next_id: u32,
     pending: Vec<Pending>,
 }
@@ -232,6 +235,7 @@ impl Session {
             next_heartbeat: now,
             queue_free: None,
             heartbeats_answered: false,
+            up_since: None,
             next_id: random_u32(),
             pending: Vec::new(),
         }
@@ -269,7 +273,12 @@ impl Session {
         match self.phase {
             Phase::Waiting { at } => wake = wake.min(at),
             Phase::Handshaking { deadline, .. } => wake = wake.min(deadline),
-            Phase::Ready => wake = wake.min(self.next_heartbeat),
+            Phase::Ready => {
+                wake = wake.min(self.next_heartbeat);
+                if let Some(since) = self.up_since {
+                    wake = wake.min(since + self.options.stable);
+                }
+            }
             Phase::Connecting => {}
         }
         for pending in &self.pending {
@@ -358,7 +367,9 @@ impl Session {
     fn link_up(&mut self) -> Flow {
         let now = Instant::now();
         self.phase = Phase::Ready;
-        self.backoff = self.options.backoff_min;
+        // The backoff resets only once the link has stayed up (`tick`): a radio another client keeps taking over TCP
+        // would otherwise be fought for every second.
+        self.up_since = Some(now);
         self.next_heartbeat = now + self.options.heartbeat;
         let identity = self.radio.identity();
         info!(
@@ -379,6 +390,8 @@ impl Session {
     }
 
     fn start_handshake(&mut self) -> Flow {
+        // What we knew is of the radio before: it may have been reset, or be another radio on the same port.
+        self.radio = Radio::default();
         let nonce = loop {
             let nonce = random_u32();
             if nonce != 0 && !SPECIAL_NONCES.contains(&nonce) {
@@ -422,6 +435,7 @@ impl Session {
         }
         self.queue_free = None;
         self.heartbeats_answered = false;
+        self.up_since = None;
         self.phase = Phase::Waiting {
             at: Instant::now() + self.backoff,
         };
@@ -480,6 +494,14 @@ impl Session {
             && now.saturating_duration_since(self.last_rx) > self.options.silence
         {
             return self.down("the radio stopped answering");
+        }
+        if matches!(self.phase, Phase::Ready)
+            && self
+                .up_since
+                .is_some_and(|since| now.saturating_duration_since(since) >= self.options.stable)
+        {
+            self.up_since = None;
+            self.backoff = self.options.backoff_min;
         }
         if matches!(self.phase, Phase::Ready) && now >= self.next_heartbeat {
             self.next_heartbeat = now + self.options.heartbeat;
@@ -553,21 +575,30 @@ impl Session {
     }
 
     fn queue_status(&mut self, packet_id: u32, res: i32) -> Flow {
-        let Some(index) = self
-            .pending
-            .iter()
-            .position(|pending| pending.packet_id == packet_id && !pending.accepted)
-        else {
+        let Some(index) = self.pending.iter().position(|pending| pending.packet_id == packet_id) else {
+            if res != 0 {
+                warn!("the radio refused packet {packet_id:#010x} after its send was answered (code {res})");
+            }
             return Ok(());
         };
+        // The code is the router's: a routing error (TOO_LARGE, PKI_SEND_FAIL_PUBLIC_KEY, ...) or one of its own
+        // (32 to 35, which share numbers with routing errors).
+        let name = radio::routing_error_name(res);
+        if self.pending[index].accepted {
+            // Taken as accepted when its queue status was late: a refusal now is its outcome.
+            if res != 0 {
+                return self.finish(
+                    index,
+                    (proto::Outcome::Failed, Some(format!("refused by the radio: {name}"))),
+                );
+            }
+            return Ok(());
+        }
         if res == 0 {
             self.accept(index)?;
             return Ok(());
         }
         let pending = self.pending.remove(index);
-        // The code is the router's: a routing error (TOO_LARGE, PKI_SEND_FAIL_PUBLIC_KEY, ...) or one of its own
-        // (32 to 35, which share numbers with routing errors).
-        let name = radio::routing_error_name(res);
         let code = if res == pb::routing::Error::TooLarge as i32 {
             ErrorCode::TooLong
         } else {
@@ -876,6 +907,8 @@ impl Session {
         self.send(id, msg, my_num, false, Some(change))
     }
 
+    /// The radio's fixed position. `precision_m` is not sent: the radio blurs what it broadcasts by its own
+    /// position channel settings.
     fn set_position(&mut self, id: u64, position: &proto::Position) -> Flow {
         if !self.may_send(id, false, None)? {
             return Ok(());
@@ -985,7 +1018,7 @@ fn spawn_link(connector: Arc<dyn Connector>, generation: u64, tx: SyncSender<Eve
                 Err(err) => break format!("reading from the radio failed: {err}"),
             };
             let frames = decoder.feed(&buf[..len]);
-            buf[..len].fill(0);
+            buf[..len].zeroize();
             let (_, corrupt) = decoder.take_dropped();
             if corrupt > 0 {
                 debug!("{corrupt} corrupt frame headers from the radio skipped");
@@ -993,7 +1026,7 @@ fn spawn_link(connector: Arc<dyn Connector>, generation: u64, tx: SyncSender<Eve
             for mut frame in frames {
                 let decoded = pb::FromRadio::decode(frame.as_slice());
                 let len = frame.len();
-                frame.fill(0);
+                frame.zeroize();
                 match decoded {
                     Ok(msg) => {
                         let event = Event::Frame {
