@@ -21,14 +21,14 @@ Helpers:
 
 ## Install
 
-The operator installs it; mr-moqui's packages do not bundle it.
+mr-moqui's packages do not bundle it. Two ways to have it:
 
-```sh
-cargo install --git https://github.com/moqui/mr-gpl-helper
-```
-
-Release binaries will follow. mr-moqui finds it by its conf setting `chat/mesh@helper-command`, by default
-`mr-gpl-helper` on the `PATH`.
+- **With mr-moqui's build.** `./moq build` in a mr-moqui checkout keeps this repository at `helpers/mr-gpl-helper`
+  (ignored by mr-moqui's git, kept in lockstep by `./moq git pull`), builds it whenever the build includes the mesh,
+  and puts `mr-gpl-helper` beside the `moqui` binary, where the server looks first. `./moq build --no-gpl-helper`
+  leaves it out.
+- **On its own:** `cargo install --git https://github.com/moqui/mr-gpl-helper`, then the server finds it on the
+  `PATH`, or where the conf setting `chat/mesh@helper-command` names it.
 
 ## Build and test
 
@@ -40,9 +40,10 @@ cargo fmt --check
 cargo deny check licenses
 ```
 
-The toolchain is pinned in `rust-toolchain.toml`, matching mr-moqui's. `moqui-mesh` is a path dependency on a
-sibling checkout of mr-moqui (`../mr-moqui-base`) until mr-moqui's master is pushed; it then becomes a git
-dependency pinned to a mr-moqui revision.
+The toolchain is pinned in `rust-toolchain.toml`, matching mr-moqui's. `moqui-mesh` (the helper protocol's types,
+CC0) is a git dependency pinned to a mr-moqui revision, so this repository builds on its own; built from a mr-moqui
+checkout, moq patches it to that checkout's `crates/moqui-mesh` so both sides speak the same protocol. Move the pin
+forward when the protocol changes: edit the `rev` in `Cargo.toml`, then `cargo update -p moqui-mesh`.
 
 ## meshtastic
 

@@ -20,9 +20,10 @@ fake = []
 
 [dependencies]
 # The helper protocol's types, from mr-moqui (CC0): moqui-mesh's helper::proto alone, with default features off.
-# By path while mr-moqui's master is not pushed; it becomes a git dependency pinned to a mr-moqui revision then:
-#   moqui-mesh = { git = "https://github.com/moqui/mr-moqui", rev = "...", default-features = false, features = ["helper-proto"] }
-moqui-mesh = { path = "../mr-moqui-base/crates/moqui-mesh", default-features = false, features = ["helper-proto"] }
+# Pinned to a mr-moqui revision so this repository builds on its own. Built from mr-moqui's checkout (`./moq build`,
+# where this clone is mr-moqui's helpers/mr-gpl-helper), moq patches it to that checkout's crates/moqui-mesh, so the
+# protocol on both sides always comes from the same tree.
+moqui-mesh = { git = "https://github.com/moqui/mr-moqui", rev = "f8689ca63781deca182cbcb73e660b40efb964ab", default-features = false, features = ["helper-proto"] }
 # The radio's client API types, generated from meshtastic/protobufs (GPL-3.0) and shipped in the crate, so the build
 # needs no protoc. Default features off: the types only, not its Tokio client (docs/meshtastic-facts.md, the client).
 meshtastic = { version = "0.1.9", default-features = false }

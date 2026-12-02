@@ -254,6 +254,7 @@ dependencies = [
 [[package]]
 name = "moqui-mesh"
 version = "0.1.0"
+source = "git+https://github.com/moqui/mr-moqui?rev=f8689ca63781deca182cbcb73e660b40efb964ab#f8689ca63781deca182cbcb73e660b40efb964ab"
 dependencies = [
  "serde",
  "serde_json",
