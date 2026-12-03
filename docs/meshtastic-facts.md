@@ -1,8 +1,8 @@
 # Meshtastic client API: facts on paper
 
 What `mr-gpl-helper meshtastic` rests on, read from the firmware's source, the protobufs and the project's documents
-on 2026-12-02, with no radio yet (as mr-moqui's CM0 did for MeshCore, plans/Chat-Mesh.md §6). Each item names its
-source; everything under [Open for a radio](#open-for-a-radio) is to be checked on one.
+on 2026-12-02, with no radio yet (as mr-moqui's CM0 did for MeshCore, plans/archive/Chat-Mesh.md §6). Each item names
+its source; everything under [Open for a radio](#open-for-a-radio) is to be checked on one.
 
 **Sources.** Firmware `v2.8.3.65961e2` (tagged 2026-11-30, marked a pre-release like every 2.8 tag):
 `src/mesh/StreamAPI.cpp`, `PhoneAPI.h` and `.cpp`, `Router.cpp`, `ReliableRouter.cpp`, `MeshService.cpp`,

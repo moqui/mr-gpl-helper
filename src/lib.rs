@@ -15,7 +15,7 @@
 //! (CC0) never links. mr-moqui starts a helper as a process of its own and speaks JSON lines to it over standard
 //! input and output; standard error is the helper's log.
 //!
-//! - [`meshtastic`]: a radio running Meshtastic, for Chat's Mesh (mr-moqui's plans/Chat-Mesh.md §4.9).
+//! - [`meshtastic`]: a radio running Meshtastic, for Chat's Mesh (mr-moqui's plans/archive/Chat-Mesh.md §4.9).
 //! - [`log`]: the bounded log on standard error.
 
 pub mod log;

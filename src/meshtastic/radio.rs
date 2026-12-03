@@ -452,7 +452,7 @@ impl Radio {
 
     fn text(&mut self, packet: &pb::MeshPacket, data: &pb::Data, ready: bool) -> Vec<Effect> {
         if data.emoji != 0 {
-            // A reaction to another message: Mesh carries no reactions (plans/Chat-Mesh.md §1).
+            // A reaction to another message: Mesh carries no reactions (plans/archive/Chat-Mesh.md §1).
             debug!("a reaction from {} passed over", address(packet.from));
             return Vec::new();
         }

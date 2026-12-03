@@ -12,8 +12,8 @@
  */
 
 //! `mr-gpl-helper meshtastic`: a radio running Meshtastic, over USB serial or TCP, driven for mr-moqui through the
-//! mesh helper protocol (mr-moqui's docs/interfaces/Mesh-Helper.md, plans/Chat-Mesh.md §4.9). The client API's facts
-//! this rests on are in docs/meshtastic-facts.md.
+//! mesh helper protocol (mr-moqui's docs/interfaces/Mesh-Helper.md, plans/archive/Chat-Mesh.md §4.9). The client API's
+//! facts this rests on are in docs/meshtastic-facts.md.
 //!
 //! - [`framing`]: the stream framing, bounded and resynchronizing.
 //! - [`link`]: serial and TCP links.
