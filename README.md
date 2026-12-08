@@ -40,6 +40,10 @@ cargo fmt --check
 cargo deny check licenses
 ```
 
+`scripts/build-ffmpeg.sh [--h264] <prefix>` builds the static FFmpeg the media helper is to link, from pinned and
+checksummed tarballs, starting from `--disable-everything` with an explicit enable list (the script's header says what
+it needs and does).
+
 The toolchain is pinned in `rust-toolchain.toml`, matching mr-moqui's. `moqui-mesh` (the helper protocol's types,
 CC0) is a git dependency pinned to a mr-moqui revision, so this repository builds on its own; built from a mr-moqui
 checkout, moq patches it to that checkout's `crates/moqui-mesh` so both sides speak the same protocol. Move the pin
