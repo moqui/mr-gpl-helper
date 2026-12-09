@@ -363,9 +363,12 @@ fn the_first_command_is_hello_and_unknown_ones_are_unsupported() {
         audio: None,
         width: 640,
         height: 360,
-        preset: Preset::WebVideo,
+        frame_rate: None,
+        periods_file: None,
+        // a recording is not composed into a poster
+        preset: Preset::Poster,
         params: TranscodeParams::default(),
-        output: dirs.output("call.webm"),
+        output: dirs.output("call.jpg"),
     }));
     assert_eq!(helper.error_code(job), ErrorCode::Unsupported);
     let job = helper.send(Command::Shutdown);
@@ -1647,5 +1650,513 @@ fn threads_from_the_hello_are_taken() {
         "t.webm",
     );
     assert_eq!(made.video_codec.as_deref(), Some("vp9"));
+    helper.close();
+}
+
+// ---- compose ----
+
+/// The recordings' fixtures, made by each test with FFmpeg itself: VP8 WebM cameras and screens of flat greys with a
+/// white flash where asked, an Ogg Opus mix of silence with a tone where asked, and PNG labels and cards; and an
+/// output decoded back to measure it.
+mod recording {
+    use std::path::Path;
+
+    use ff::{codec, format, frame, Rational};
+    use ffmpeg_next as ff;
+
+    /// A VP8 WebM of `width` x `height`: a frame each `1000 / fps` ms of `spans` (file times, ms; a gap between two
+    /// spans is a jump of the timestamps), grey `luma`, white (235) for the frame at each time of `flashes`.
+    pub fn webm(path: &Path, size: (u32, u32), fps: u64, spans: &[(u64, u64)], luma: u8, flashes: &[u64]) {
+        mr_gpl_helper::media::init(false);
+        let (width, height) = size;
+        let mut octx = format::output_as(&path, "webm").unwrap();
+        let codec = ff::encoder::find_by_name("libvpx").unwrap();
+        let mut context = codec::context::Context::new_with_codec(codec)
+            .encoder()
+            .video()
+            .unwrap();
+        context.set_width(width);
+        context.set_height(height);
+        context.set_format(format::Pixel::YUV420P);
+        context.set_time_base(Rational::new(1, 1000));
+        context.set_bit_rate(200_000);
+        context.set_flags(codec::Flags::GLOBAL_HEADER);
+        let mut encoder = context.open().unwrap();
+        let mut stream = octx.add_stream(codec).unwrap();
+        stream.set_parameters(&encoder);
+        stream.set_time_base(Rational::new(1, 1000));
+        octx.write_header().unwrap();
+        let stream_tb = octx.stream(0).unwrap().time_base();
+        let step = 1000 / fps;
+        let drain = |encoder: &mut ff::encoder::Video, octx: &mut format::context::Output| {
+            let mut packet = ff::Packet::empty();
+            while encoder.receive_packet(&mut packet).is_ok() {
+                packet.set_stream(0);
+                packet.rescale_ts(Rational::new(1, 1000), stream_tb);
+                packet.write_interleaved(octx).unwrap();
+            }
+        };
+        for &(from, to) in spans {
+            let mut at = from;
+            while at < to {
+                let flash = flashes.iter().any(|flash| *flash >= at && *flash < at + step);
+                let mut picture = frame::Video::new(format::Pixel::YUV420P, width, height);
+                picture.data_mut(0).fill(if flash { 235 } else { luma });
+                picture.data_mut(1).fill(128);
+                picture.data_mut(2).fill(128);
+                picture.set_pts(Some(at as i64));
+                encoder.send_frame(&picture).unwrap();
+                drain(&mut encoder, &mut octx);
+                at += step;
+            }
+        }
+        encoder.send_eof().unwrap();
+        drain(&mut encoder, &mut octx);
+        octx.write_trailer().unwrap();
+    }
+
+    /// An Ogg Opus mix, mono 48 kHz, of `duration_ms`: silence, and a 1 kHz tone at each of `tones` (start, length).
+    pub fn ogg(path: &Path, duration_ms: u64, tones: &[(u64, u64)]) {
+        mr_gpl_helper::media::init(false);
+        let mut octx = format::output_as(&path, "ogg").unwrap();
+        let codec = ff::encoder::find_by_name("libopus").unwrap();
+        let mut context = codec::context::Context::new_with_codec(codec)
+            .encoder()
+            .audio()
+            .unwrap();
+        context.set_rate(48_000);
+        context.set_channel_layout(ff::ChannelLayout::MONO);
+        context.set_format(format::Sample::F32(format::sample::Type::Packed));
+        context.set_time_base(Rational::new(1, 48_000));
+        context.set_bit_rate(32_000);
+        let mut encoder = context.open().unwrap();
+        let mut stream = octx.add_stream(codec).unwrap();
+        stream.set_parameters(&encoder);
+        stream.set_time_base(Rational::new(1, 48_000));
+        octx.write_header().unwrap();
+        let stream_tb = octx.stream(0).unwrap().time_base();
+        let drain = |encoder: &mut ff::encoder::Audio, octx: &mut format::context::Output| {
+            let mut packet = ff::Packet::empty();
+            while encoder.receive_packet(&mut packet).is_ok() {
+                packet.set_stream(0);
+                packet.rescale_ts(Rational::new(1, 48_000), stream_tb);
+                packet.write_interleaved(octx).unwrap();
+            }
+        };
+        let total = duration_ms * 48;
+        let mut at = 0u64;
+        while at < total {
+            let mut chunk = frame::Audio::new(
+                format::Sample::F32(format::sample::Type::Packed),
+                960,
+                ff::ChannelLayout::MONO,
+            );
+            chunk.set_rate(48_000);
+            let samples: &mut [f32] = chunk.plane_mut(0);
+            for (i, sample) in samples.iter_mut().enumerate() {
+                let n = at + i as u64;
+                let ms = n / 48;
+                let on = tones.iter().any(|(start, length)| ms >= *start && ms < start + length);
+                *sample = if on {
+                    0.5 * (n as f32 * 2.0 * std::f32::consts::PI / 48.0).sin()
+                } else {
+                    0.0
+                };
+            }
+            chunk.set_pts(Some(at as i64));
+            encoder.send_frame(&chunk).unwrap();
+            drain(&mut encoder, &mut octx);
+            at += 960;
+        }
+        encoder.send_eof().unwrap();
+        drain(&mut encoder, &mut octx);
+        octx.write_trailer().unwrap();
+    }
+
+    /// A PNG of `width` x `height` of one colour (RGBA).
+    pub fn png(path: &Path, width: u32, height: u32, rgba: [u8; 4]) {
+        mr_gpl_helper::media::init(false);
+        let codec = ff::encoder::find_by_name("png").unwrap();
+        let mut context = codec::context::Context::new_with_codec(codec)
+            .encoder()
+            .video()
+            .unwrap();
+        context.set_width(width);
+        context.set_height(height);
+        context.set_format(format::Pixel::RGBA);
+        context.set_time_base(Rational::new(1, 25));
+        let mut encoder = context.open().unwrap();
+        let mut picture = frame::Video::new(format::Pixel::RGBA, width, height);
+        let stride = picture.stride(0);
+        let data = picture.data_mut(0);
+        for row in 0..height as usize {
+            for col in 0..width as usize {
+                data[row * stride + col * 4..row * stride + col * 4 + 4].copy_from_slice(&rgba);
+            }
+        }
+        picture.set_pts(Some(0));
+        encoder.send_frame(&picture).unwrap();
+        encoder.send_eof().unwrap();
+        let mut packet = ff::Packet::empty();
+        let mut bytes = Vec::new();
+        while encoder.receive_packet(&mut packet).is_ok() {
+            bytes.extend_from_slice(packet.data().unwrap());
+        }
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    /// A decoded output: its frames as (ms, grey picture) and the pictures' width, and its sound's first channel at
+    /// 48 kHz from its first sample's time (ms).
+    pub struct Decoded {
+        pub frames: Vec<(u64, Vec<u8>)>,
+        pub width: usize,
+        pub sound: Vec<f32>,
+        pub sound_start_ms: f64,
+    }
+
+    fn ms(ts: i64, tb: Rational) -> f64 {
+        ts as f64 * f64::from(tb.numerator()) * 1000.0 / f64::from(tb.denominator())
+    }
+
+    fn take_video(decoder: &mut ff::decoder::Video, decoded: &mut Decoded, tb: Rational) {
+        let mut picture = frame::Video::empty();
+        while decoder.receive_frame(&mut picture).is_ok() {
+            let mut scaler = ff::software::scaling::Context::get(
+                picture.format(),
+                picture.width(),
+                picture.height(),
+                format::Pixel::GRAY8,
+                picture.width(),
+                picture.height(),
+                ff::software::scaling::Flags::POINT,
+            )
+            .unwrap();
+            let mut grey = frame::Video::empty();
+            scaler.run(&picture, &mut grey).unwrap();
+            let (w, h, stride) = (grey.width() as usize, grey.height() as usize, grey.stride(0));
+            let mut pixels = Vec::with_capacity(w * h);
+            for row in 0..h {
+                pixels.extend_from_slice(&grey.data(0)[row * stride..row * stride + w]);
+            }
+            decoded.width = w;
+            let at = ms(picture.timestamp().unwrap_or(0), tb);
+            decoded.frames.push((at.round() as u64, pixels));
+        }
+    }
+
+    fn take_audio(decoder: &mut ff::decoder::Audio, decoded: &mut Decoded, tb: Rational) {
+        let mut chunk = frame::Audio::empty();
+        while decoder.receive_frame(&mut chunk).is_ok() {
+            if decoded.sound_start_ms < 0.0 {
+                decoded.sound_start_ms = ms(chunk.timestamp().unwrap_or(0), tb);
+            }
+            let channels = usize::from(chunk.channels().max(1));
+            let samples = chunk.samples();
+            if chunk.is_planar() {
+                decoded.sound.extend_from_slice(&chunk.plane::<f32>(0)[..samples]);
+            } else {
+                let all: &[f32] = chunk.plane(0);
+                decoded.sound.extend((0..samples).map(|i| all[i * channels]));
+            }
+        }
+    }
+
+    pub fn decode(path: &str) -> Decoded {
+        mr_gpl_helper::media::init(false);
+        let mut input = format::input(&path).unwrap();
+        let video = input
+            .streams()
+            .best(ff::media::Type::Video)
+            .map(|s| (s.index(), s.time_base()));
+        let audio = input
+            .streams()
+            .best(ff::media::Type::Audio)
+            .map(|s| (s.index(), s.time_base()));
+        let context = |index: usize| {
+            codec::context::Context::from_parameters(input.stream(index).unwrap().parameters())
+                .unwrap()
+                .decoder()
+        };
+        let mut video_decoder = video.map(|(index, _)| context(index).video().unwrap());
+        let mut audio_decoder = audio.map(|(index, _)| context(index).audio().unwrap());
+        let mut decoded = Decoded {
+            frames: Vec::new(),
+            width: 0,
+            sound: Vec::new(),
+            sound_start_ms: -1.0,
+        };
+        let mut packet = ff::Packet::empty();
+        while packet.read(&mut input).is_ok() {
+            if let (Some((index, tb)), Some(decoder)) = (video, video_decoder.as_mut()) {
+                if packet.stream() == index {
+                    decoder.send_packet(&packet).unwrap();
+                    take_video(decoder, &mut decoded, tb);
+                }
+            }
+            if let (Some((index, tb)), Some(decoder)) = (audio, audio_decoder.as_mut()) {
+                if packet.stream() == index {
+                    decoder.send_packet(&packet).unwrap();
+                    take_audio(decoder, &mut decoded, tb);
+                }
+            }
+        }
+        if let (Some((_, tb)), Some(decoder)) = (video, video_decoder.as_mut()) {
+            decoder.send_eof().unwrap();
+            take_video(decoder, &mut decoded, tb);
+        }
+        if let (Some((_, tb)), Some(decoder)) = (audio, audio_decoder.as_mut()) {
+            decoder.send_eof().unwrap();
+            take_audio(decoder, &mut decoded, tb);
+        }
+        decoded
+    }
+
+    /// A rectangle: x, y, width, height.
+    pub type Area = (usize, usize, usize, usize);
+
+    impl Decoded {
+        /// The mean grey of a rectangle of the frame shown at `ms`.
+        pub fn mean_at(&self, ms: u64, (x, y, w, h): Area) -> f64 {
+            let (_, pixels) = self
+                .frames
+                .iter()
+                .rev()
+                .find(|(at, _)| *at <= ms)
+                .expect("a frame by then");
+            let mut sum = 0u64;
+            for row in y..y + h {
+                for col in x..x + w {
+                    sum += u64::from(pixels[row * self.width + col]);
+                }
+            }
+            sum as f64 / (w * h) as f64
+        }
+
+        /// The time of the first frame from `from` whose rectangle is brighter than 200 (a flash).
+        pub fn flash_after(&self, from: u64, area: Area) -> Option<u64> {
+            self.frames
+                .iter()
+                .map(|(at, _)| *at)
+                .filter(|at| *at >= from)
+                .find(|at| self.mean_at(*at, area) > 200.0)
+        }
+
+        /// The time of the first sample from `from` (ms) louder than a quarter of full scale (a tone).
+        pub fn tone_after(&self, from: f64) -> Option<f64> {
+            let first = ((from - self.sound_start_ms) * 48.0).max(0.0) as usize;
+            self.sound
+                .iter()
+                .enumerate()
+                .skip(first)
+                .find(|(_, sample)| sample.abs() > 0.25)
+                .map(|(i, _)| self.sound_start_ms + i as f64 / 48.0)
+        }
+    }
+}
+
+/// A two-period recording: a grid of ann's camera (a flash at 2.0 s) and bob's (from 0.5 s, then a gap from 1.0 s to
+/// 4.0 s), then ann's screen share large with her camera (a flash at 1.0 s into the period); the mix has a tone at
+/// each flash. Each file's own timestamps start at 0.
+struct Recording {
+    dirs: Dirs,
+}
+
+const LABEL: [u8; 4] = [255, 255, 255, 255];
+const CARD: [u8; 4] = [0, 200, 0, 255];
+
+impl Recording {
+    fn new() -> Recording {
+        let dirs = Dirs::new();
+        let at = |name: &str| dirs.input.join(name);
+        recording::webm(&at("ann.webm"), (160, 120), 25, &[(0, 5000)], 60, &[2000]);
+        recording::webm(&at("bob.webm"), (160, 120), 25, &[(0, 500), (3500, 4500)], 100, &[]);
+        recording::webm(&at("ann2.webm"), (160, 120), 25, &[(0, 2000)], 60, &[1000]);
+        recording::webm(&at("screen.webm"), (320, 240), 5, &[(0, 2000)], 170, &[]);
+        recording::ogg(&at("mix1.ogg"), 5000, &[(2000, 200)]);
+        recording::ogg(&at("mix2.ogg"), 2000, &[(1000, 200)]);
+        for who in ["ann", "bob"] {
+            recording::png(&at(&format!("{who}-label.png")), 60, 12, LABEL);
+            recording::png(&at(&format!("{who}-card.png")), 160, 90, CARD);
+        }
+        Recording { dirs }
+    }
+
+    fn segment(&self, file: &str, who: &str, kind: proto::SegmentKind, offset: u64, duration: u64) -> proto::Segment {
+        let person = kind != proto::SegmentKind::Mix;
+        proto::Segment {
+            input: self.dirs.input(file),
+            kind,
+            name: who.to_string(),
+            start_offset_ms: offset,
+            duration_ms: duration,
+            label: person.then(|| self.dirs.input(&format!("{who}-label.png"))),
+            avatar: person.then(|| self.dirs.input(&format!("{who}-card.png"))),
+            participant: Some(who.to_string()),
+        }
+    }
+
+    fn compose(&self, preset: Preset, output: &str) -> proto::Compose {
+        use proto::SegmentKind::{Audio, Camera, Mix, Screen};
+        proto::Compose {
+            dirs: self.dirs.job(),
+            periods: vec![
+                proto::Period {
+                    duration_ms: 5000,
+                    layout: proto::Layout::Grid,
+                    segments: vec![
+                        self.segment("ann.webm", "ann", Camera, 0, 5000),
+                        self.segment("bob.webm", "bob", Camera, 500, 4500),
+                        self.segment("mix1.ogg", "bob", Audio, 500, 4500),
+                        self.segment("mix1.ogg", "everyone", Mix, 0, 5000),
+                    ],
+                },
+                proto::Period {
+                    duration_ms: 2000,
+                    layout: proto::Layout::ScreenLarge,
+                    segments: vec![
+                        self.segment("ann2.webm", "ann", Camera, 0, 2000),
+                        self.segment("screen.webm", "ann", Screen, 0, 2000),
+                        self.segment("mix2.ogg", "everyone", Mix, 0, 2000),
+                    ],
+                },
+            ],
+            audio: None,
+            width: 320,
+            height: 180,
+            frame_rate: Some(25),
+            periods_file: None,
+            preset,
+            params: TranscodeParams::default(),
+            output: self.dirs.output(output),
+        }
+    }
+}
+
+#[test]
+fn compose_lays_out_a_recording_with_its_names_cards_and_sound() {
+    let recording = Recording::new();
+    let (mut helper, _) = Helper::ready();
+    let job = helper.send(Command::Compose(recording.compose(Preset::WebVideo, "call.webm")));
+    let mut progress = 0;
+    let made = loop {
+        match helper.next_line() {
+            FromHelper::Progress(_) => progress += 1,
+            FromHelper::Encoded(made) if made.job == job => break made,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(progress > 0);
+    assert_eq!(made.container, "webm");
+    assert_eq!((made.width, made.height), (Some(320), Some(180)));
+    assert_eq!(made.video_codec.as_deref(), Some("vp9"));
+    assert_eq!(made.audio_codec.as_deref(), Some("opus"));
+    assert_eq!(recording.dirs.work_files(), vec!["call.webm".to_string()]);
+    let info = helper.probed(&recording.dirs, &made.output);
+    let duration = info.duration_ms.unwrap();
+    assert!((6900..=7150).contains(&duration), "{duration}");
+    assert_eq!(info.streams.len(), 2);
+    let video = stream(&info, proto::StreamKind::Video);
+    assert_eq!((video.width, video.height), (Some(320), Some(180)));
+    stream(&info, proto::StreamKind::Audio);
+
+    let out = recording::decode(&made.output);
+    // the grid: ann's tile on the left, bob's on the right (each 160 x 180, a 160 x 120 picture at y 30)
+    let ann = (20, 40, 120, 60);
+    let bob = (180, 40, 120, 60);
+    let bob_label = (166, 134, 40, 6);
+    let near = |value: f64, expected: f64| (value - expected).abs() < 14.0;
+    assert!(near(out.mean_at(1000, ann), 60.0), "{}", out.mean_at(1000, ann));
+    // bob before his first frame: his card (green); in his picture with his name under it; in his gap, the card again
+    let card = out.mean_at(200, bob);
+    assert!((card - 120.0).abs() < 30.0, "{card}");
+    assert!(near(out.mean_at(800, bob), 100.0), "{}", out.mean_at(800, bob));
+    assert!(out.mean_at(800, bob_label) > 200.0, "{}", out.mean_at(800, bob_label));
+    assert!(near(out.mean_at(3500, bob), card), "{}", out.mean_at(3500, bob));
+    assert!(near(out.mean_at(4300, bob), 100.0), "{}", out.mean_at(4300, bob));
+    // the second period: the share large (256 x 180, its 4:3 picture at x 8), ann's camera in the strip
+    let strip = (266, 70, 44, 30);
+    assert!(near(out.mean_at(5800, (40, 40, 160, 100)), 170.0));
+    assert!(near(out.mean_at(5800, strip), 60.0), "{}", out.mean_at(5800, strip));
+    // sound and picture together: each flash within a frame (40 ms) of its tone
+    for (from, area) in [(1500u64, ann), (5500, strip)] {
+        let flash = out.flash_after(from, area).expect("a flash") as f64;
+        let tone = out.tone_after(from as f64).expect("a tone");
+        eprintln!(
+            "compose drift: flash {flash} ms, tone {tone:.1} ms, drift {:.1} ms",
+            flash - tone
+        );
+        assert!((flash - tone).abs() <= 40.0, "flash {flash}, tone {tone}");
+    }
+    helper.close();
+}
+
+#[test]
+fn compose_makes_the_sound_alone_as_mp3() {
+    let recording = Recording::new();
+    let (mut helper, _) = Helper::ready();
+    // the periods in a file of the job's inputs, as mr-moqui sends a long recording's
+    let mut request = recording.compose(Preset::WebAudio, "call.mp3");
+    let file = recording.dirs.input.join("periods.json");
+    fs::write(&file, serde_json::to_vec(&request.periods).unwrap()).unwrap();
+    request.periods = Vec::new();
+    request.periods_file = Some(s(&file));
+    let job = helper.send(Command::Compose(request));
+    let made = match helper.answer(job) {
+        FromHelper::Encoded(made) => made,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(made.container, "mp3");
+    assert_eq!(made.video_codec, None);
+    assert_eq!(made.width, None);
+    let info = helper.probed(&recording.dirs, &made.output);
+    assert_eq!(info.streams.len(), 1);
+    let duration = info.duration_ms.unwrap();
+    assert!((6800..=7200).contains(&duration), "{duration}");
+    let out = recording::decode(&made.output);
+    let tone = out.tone_after(5500.0).expect("the second period's tone");
+    assert!((tone - 6000.0).abs() < 60.0, "{tone}");
+    helper.close();
+}
+
+#[test]
+fn compose_is_cancelled_between_frames() {
+    let recording = Recording::new();
+    let mut helper = held();
+    let job = helper.send(Command::Compose(recording.compose(Preset::WebVideo, "call.webm")));
+    match helper.next_line() {
+        FromHelper::Progress(progress) => assert_eq!(progress.job, job),
+        other => panic!("{other:?}"),
+    }
+    helper.raw(&proto::Request::new(job, Command::Cancel).encode().unwrap());
+    assert_eq!(helper.error_code(job), ErrorCode::Cancelled);
+    assert!(
+        recording.dirs.work_files().is_empty(),
+        "{:?}",
+        recording.dirs.work_files()
+    );
+    helper.close();
+}
+
+#[cfg(unix)]
+#[test]
+fn compose_refuses_a_picture_outside_its_directories() {
+    let recording = Recording::new();
+    let (mut helper, _) = Helper::ready();
+    // a path outside is refused as the line is read; a link out of the directories when the file is checked
+    let mut outside = recording.compose(Preset::WebVideo, "call.webm");
+    outside.periods[0].segments[0].avatar = Some(s(&recording.dirs.outside.join("card.png")));
+    let job = helper.send(Command::Compose(outside));
+    assert_eq!(helper.error_code(job), ErrorCode::BadRequest);
+    recording::png(&recording.dirs.outside.join("card.png"), 16, 16, CARD);
+    std::os::unix::fs::symlink(
+        recording.dirs.outside.join("card.png"),
+        recording.dirs.input.join("link.png"),
+    )
+    .unwrap();
+    let mut linked = recording.compose(Preset::WebVideo, "call.webm");
+    linked.periods[1].segments[0].label = Some(recording.dirs.input("link.png"));
+    let job = helper.send(Command::Compose(linked));
+    assert_eq!(helper.error_code(job), ErrorCode::Refused);
+    assert!(recording.dirs.work_files().is_empty());
     helper.close();
 }

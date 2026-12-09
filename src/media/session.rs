@@ -42,7 +42,7 @@ use super::av::{self, Capabilities};
 use super::files::JobFiles;
 use super::job::{clean, Job, JobError, JobResult};
 use super::presets::{self, Context};
-use super::{audio, picture, probe, sandbox, transcode, Exit, Options};
+use super::{audio, compose, picture, probe, sandbox, transcode, Exit, Options};
 use crate::log::cut;
 use crate::{debug, error, info, warn};
 
@@ -235,7 +235,6 @@ impl Session {
                 self.write(&FromHelper::Accepted(Accepted { job }))?;
                 Err(Exit::Done)
             }
-            Command::Compose(_) => self.error(job, ErrorCode::Unsupported, "compose is not in this helper yet"),
             Command::Unknown { type_name, .. } => self.error(
                 job,
                 ErrorCode::Unsupported,
@@ -244,6 +243,7 @@ impl Session {
             command @ (Command::Probe(_)
             | Command::Thumbnail(_)
             | Command::Transcode(_)
+            | Command::Compose(_)
             | Command::Waveform(_)
             | Command::Pcm(_)) => self.start(job, command, context),
         }
@@ -455,6 +455,7 @@ fn execute(job: &mut Job, command: &Command, roots: &[std::path::PathBuf], conte
         Command::Probe(request) => FromHelper::Probed(probe::run(job, &files, request)?),
         Command::Thumbnail(request) => FromHelper::Thumbnailed(picture::thumbnail(job, &files, request)?),
         Command::Transcode(request) => FromHelper::Encoded(transcode::run(job, &files, request, context)?),
+        Command::Compose(request) => FromHelper::Encoded(compose::run(job, &files, request, context)?),
         Command::Waveform(request) => FromHelper::Peaks(audio::waveform(job, &files, request)?),
         Command::Pcm(request) => FromHelper::Encoded(audio::pcm(job, &files, request)?),
         _ => return Err(JobError::Unsupported("not a job this helper runs".to_string())),

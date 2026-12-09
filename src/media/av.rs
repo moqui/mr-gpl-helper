@@ -409,6 +409,26 @@ impl Chain {
         Chain::new("abuffer", "abuffersink", &args, spec)
     }
 
+    /// An audio chain for frames the helper made itself: `rate`, `sample` (FFmpeg's name), `layout`, in `time_base`.
+    pub fn audio_of(
+        time_base: Rational,
+        rate: u32,
+        sample: &str,
+        layout: ff::ChannelLayout,
+        spec: &str,
+    ) -> Result<Chain, ff::Error> {
+        if rate == 0 || layout.is_empty() {
+            return Err(ff::Error::InvalidData);
+        }
+        let args = format!(
+            "time_base={}/{}:sample_rate={rate}:sample_fmt={sample}:channel_layout=0x{:x}",
+            time_base.numerator(),
+            time_base.denominator().max(1),
+            layout.bits(),
+        );
+        Chain::new("abuffer", "abuffersink", &args, spec)
+    }
+
     fn new(source: &str, sink: &str, args: &str, spec: &str) -> Result<Chain, ff::Error> {
         let mut graph = filter::Graph::new();
         let find = |name: &str| filter::find(name).ok_or(ff::Error::FilterNotFound);

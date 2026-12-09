@@ -36,7 +36,7 @@ ffmpeg = ["dep:ffmpeg-next", "dep:moqui-media", "dep:libc", "dep:landlock", "dep
 # Pinned to a mr-moqui revision so this repository builds on its own. Built from mr-moqui's checkout (`./moq build`,
 # where this clone is mr-moqui's helpers/mr-gpl-helper), moq patches it to that checkout's crates/moqui-mesh, so the
 # protocol on both sides always comes from the same tree.
-moqui-mesh = { git = "https://github.com/moqui/mr-moqui", rev = "8f685e3e40cb59fe694ee855128ba0c1b3821ed3", default-features = false, features = ["helper-proto"] }
+moqui-mesh = { git = "https://github.com/moqui/mr-moqui", rev = "9bcf668b72f6ea566899f6eece766cf93f8c7e58", default-features = false, features = ["helper-proto"] }
 # The radio's client API types, generated from meshtastic/protobufs (GPL-3.0) and shipped in the crate, so the build
 # needs no protoc. Default features off: the types only, not its Tokio client (docs/meshtastic-facts.md, the client).
 meshtastic = { version = "0.1.9", default-features = false }
@@ -50,7 +50,7 @@ serialport = { version = "4.7", default-features = false }
 zeroize = "1"
 # The media helper protocol's types, from mr-moqui (CC0), as moqui-mesh's: moqui-media's proto alone. moq patches it
 # to the checkout's crates/moqui-media, with moqui-helper (its framing) beside it.
-moqui-media = { git = "https://github.com/moqui/mr-moqui", rev = "8f685e3e40cb59fe694ee855128ba0c1b3821ed3", default-features = false, features = ["helper-proto"], optional = true }
+moqui-media = { git = "https://github.com/moqui/mr-moqui", rev = "9bcf668b72f6ea566899f6eece766cf93f8c7e58", default-features = false, features = ["helper-proto"], optional = true }
 # FFmpeg's libraries (WTFPL bindings; deny.toml names them). Default features off: its `device` needs libavdevice,
 # which the build leaves out. `static` comes with the `media` feature.
 ffmpeg-next = { version = "9.1", default-features = false, features = ["codec", "filter", "format", "software-resampling", "software-scaling"], optional = true }
@@ -66,6 +66,8 @@ rlimit = { version = "0.12", optional = true }
 
 [dev-dependencies]
 mr-gpl-helper = { path = ".", features = ["fake"] }
+# A compose's periods written to a file in tests/media.rs, as mr-moqui writes a long recording's.
+serde_json = "1"
 
 [lints.rust]
 unsafe_code = "forbid"

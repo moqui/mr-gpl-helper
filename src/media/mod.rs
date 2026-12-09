@@ -13,7 +13,7 @@
 
 //! `mr-gpl-helper media`: FFmpeg for mr-moqui, through the media helper protocol (mr-moqui's
 //! docs/interfaces/Media-Helper.md, plans/Media.md §2.2). One job at a time: probe a file, make a thumbnail, transcode
-//! by a preset, decode to PCM, measure a waveform.
+//! by a preset, compose a call recording, decode to PCM, measure a waveform.
 //!
 //! - **Files.** A job names absolute paths inside the directories it declares. The helper checks each file itself
 //!   ([`files`]: the real path, links resolved, inside the job's directories) and opens it itself; FFmpeg reads and
@@ -27,11 +27,12 @@
 //!   request carries an FFmpeg option or a filter.
 //!
 //! Modules: [`session`] (the loop and the job thread), [`files`], [`av`] (FFmpeg: inputs, decoders, filter chains,
-//! what the build has), [`probe`], [`picture`] (thumbnails and posters), [`transcode`], [`audio`] (PCM and waveforms),
+//! what the build has), [`probe`], [`picture`] (thumbnails and posters), [`transcode`], [`compose`] (a recording in one video), [`audio`] (PCM and waveforms),
 //! [`presets`], [`sandbox`].
 
 pub mod audio;
 pub mod av;
+pub mod compose;
 pub mod files;
 mod job;
 pub mod picture;

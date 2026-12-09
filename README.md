@@ -143,7 +143,12 @@ those allowed, and the presets it makes.
   and the admin's presets from the hello (`src/media/presets.rs` has the table). Size, bit rates and a trim are
   parameters.
 - `pcm`: 16 kHz mono signed 16-bit little-endian, no header. `waveform`: as many peaks (0 to 255) as asked.
-  `compose` is answered `unsupported` (not built yet).
+- `compose`: a call recording laid out into one video (`web-video`) or its sound alone (`web-audio`): each period's
+  cameras in a grid, or a screen share large with the cameras in a strip, the server's name PNG under each picture and
+  the person's card PNG wherever they have no picture, never made-up frames; each frame placed at its segment's
+  offset plus its own time in its file; the periods' mixed sound made continuous (silence in its gaps); the periods one
+  after another; a long recording's periods in a JSON file of the job's inputs (`periods_file`), read and checked as
+  a line's (`src/media/compose.rs`).
 
 **Files.** The helper checks every path itself (links resolved, inside the job's directories, inside its roots) and
 opens each file itself: FFmpeg gets the helper's file handles, no path, no protocol (`protocol_whitelist=none`), and
