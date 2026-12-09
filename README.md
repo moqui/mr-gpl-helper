@@ -8,6 +8,7 @@ mr-moqui runs it as a separate process.
 Helpers:
 
 - [`meshtastic`](#meshtastic): a radio running Meshtastic, over USB serial or TCP, for Chat's Mesh.
+- [`media`](#media): FFmpeg, for probing, thumbnails and transcoding (feature `media`).
 
 ## The GPL boundary
 
@@ -40,13 +41,25 @@ cargo fmt --check
 cargo deny check licenses
 ```
 
-`scripts/build-ffmpeg.sh [--h264] <prefix>` builds the static FFmpeg the media helper is to link, from pinned and
-checksummed tarballs, starting from `--disable-everything` with an explicit enable list (the script's header says what
-it needs and does).
+The media helper is a cargo feature, off by default, so the build above needs no FFmpeg. It links the static FFmpeg
+`scripts/build-ffmpeg.sh [--h264] <prefix>` builds from pinned and checksummed tarballs, starting from
+`--disable-everything` with an explicit enable list (the script's header says what it needs and does):
+
+```sh
+scripts/build-ffmpeg.sh target/gpl-helper/ffmpeg-8.0.4
+export PKG_CONFIG_PATH=$PWD/target/gpl-helper/ffmpeg-8.0.4/lib/pkgconfig   # and FFMPEG_DIR unset
+cargo build --release --features media
+cargo test --features media
+cargo clippy --all-targets --features media -- -D warnings
+```
+
+ffmpeg-sys-next copies the static libraries into its own build: after rebuilding the prefix in place, run
+`cargo clean -p ffmpeg-sys-next`. Building needs pkg-config and libclang (bindgen reads FFmpeg's headers).
 
 The toolchain is pinned in `rust-toolchain.toml`, matching mr-moqui's. `moqui-mesh` (the helper protocol's types,
-CC0) is a git dependency pinned to a mr-moqui revision, so this repository builds on its own; built from a mr-moqui
-checkout, moq patches it to that checkout's `crates/moqui-mesh` so both sides speak the same protocol. Move the pin
+CC0) and `moqui-media` (the media helper's) are git dependencies pinned to a mr-moqui revision, so this repository
+builds on its own; built from a mr-moqui checkout, moq patches them to that checkout's `crates/` so both sides speak
+the same protocol. Move the pin
 forward when the protocol changes: edit the `rev` in `Cargo.toml`, then `cargo update -p moqui-mesh`.
 
 ## meshtastic
@@ -94,3 +107,58 @@ licenses, see GitHub for details. No warranty is provided - use at your own risk
 
 The subcommand's name, `meshtastic`, says what the radio runs, as descriptive use; it is not the name of this program
 or of any product of ours.
+
+## media
+
+```sh
+mr-gpl-helper media --root /var/lib/moqui/runtime/tmp/media
+mr-gpl-helper media -v
+```
+
+- `--root <dir>`: a directory every job's directories must lie within (may be given more than once; mr-moqui passes
+  its media directories). Landlock applies only with `--root`, on Linux: before it reads anything the helper holds
+  itself to reading, writing, making, removing and renaming files under its roots (no executing, no devices, FIFOs,
+  sockets or links), reading `/proc/self`, and no TCP; a kernel without Landlock is a warning in its log. Without a
+  root, or on macOS, each job is held by the helper's path checks alone.
+- `-v`, `--verbose`: debug lines in the log, and FFmpeg's own errors.
+- Exit status: 0 when its standard input closed or mr-moqui said `shutdown`, 1 for bad arguments, 2 when mr-moqui's
+  hello named no protocol version it speaks, 3 when its standard output closed.
+
+It speaks mr-moqui's media helper protocol (mr-moqui's `docs/interfaces/Media-Helper.md`, types from `moqui-media`),
+one job at a time: a second while one runs is answered `busy`, and `cancel` stops a job between packets or inside a
+read. The hello sets the memory limit (`setrlimit` on Linux; on macOS the server watches the helper's memory) and is
+answered with the FFmpeg version, the decoders and encoders of the build, the hardware encoders it found working of
+those allowed, and the presets it makes.
+
+- `probe`: container, duration, bit rate; each stream's codec, size, rotation (from the display matrix), frame rate,
+  sample rate, channels, bit rate, duration and language; tags, chapters, and whether there is cover art.
+- `thumbnail`: a JPEG or PNG of the frame at a time, or of the best of the first milliseconds (the keyframes and six frames
+  across the window, scored by the variance of their brightness), turned upright and fitted into the box. WebP is
+  answered `not_available`: the build has no WebP encoder.
+- An input over its job's `max_input_bytes` is `bad_input` before FFmpeg reads it; decoders and encoders use the
+  hello's `threads` (at most 16; 4 at most when it says none).
+- `transcode` by preset: `web-video` (WebM, VP9 and Opus; MP4, H.264 and AAC with `web_format` `mp4` in the
+  `h264` build), `web-audio` (MP3; M4A with `mp4`), `voice-ogg` (Ogg Opus, mono, loudness made even), `phone-wav`
+  (16-bit PCM WAV, mono, at the rate asked, 8 kHz by default, loudness made even), `poster` (a JPEG frame up to 1920),
+  and the admin's presets from the hello (`src/media/presets.rs` has the table). Size, bit rates and a trim are
+  parameters.
+- `pcm`: 16 kHz mono signed 16-bit little-endian, no header. `waveform`: as many peaks (0 to 255) as asked.
+  `compose` is answered `unsupported` (not built yet).
+
+**Files.** The helper checks every path itself (links resolved, inside the job's directories, inside its roots) and
+opens each file itself: FFmpeg gets the helper's file handles, no path, no protocol (`protocol_whitelist=none`), and
+only the demuxers and decoders the helper lists, with mov's data references off, so a playlist inside a file (HLS or
+concat in an AVI, the known file-read attack) opens nothing. Outputs are written under a temporary name in the work
+directory and renamed when complete; a failed or cancelled job leaves nothing. Errors and logs never hold a path or
+anything the file holds; FFmpeg's own log is off unless `-v`, and SVT-AV1's is held to errors. Decoders take
+pictures of at most 64 MP. An admin's preset may name only a single-file container (webm, matroska,
+mp4, ipod, mov, ogg, opus, mp3, wav), no option whose name says it names a file (file, path, log, stats, params,
+opts, key and the like), and a filter that is one plain chain of filters that change a picture or sound in place.
+
+**Licences.** The helper is GPL-3.0. The FFmpeg of the default build is LGPLv3 (`--enable-version3`, with libvpx,
+SVT-AV1, dav1d and Opus, BSD, and LAME, LGPL): it encodes only royalty-free codecs. The `h264` feature is for the
+operator's build (`scripts/build-ffmpeg.sh --h264`), which adds x264 (GPL-2.0-or-later) and FFmpeg's AAC encoder, and
+makes that FFmpeg GPLv3. `system-ffmpeg` builds against the system's shared FFmpeg libraries instead (a packager's
+option); the helper's demuxer, decoder and protocol lists hold it to what it means to read. ffmpeg-next and
+ffmpeg-sys-next are WTFPL, a named exception in `deny.toml`. A shipped helper carries the source offer for this
+repository and the pinned tarballs of FFmpeg and each library built into it.

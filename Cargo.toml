@@ -1,13 +1,13 @@
 # mr-gpl-helper: helper programs that carry GPL and similarly licensed dependencies, kept out of mr-moqui's binaries.
 # One binary with a subcommand per helper; mr-moqui starts it and speaks JSON lines to it over stdin and stdout
-# (mr-moqui's docs/interfaces/Mesh-Helper.md).
+# (mr-moqui's docs/interfaces/Mesh-Helper.md, docs/interfaces/Media-Helper.md).
 
 [workspace]
 resolver = "2"
 
 [package]
 name = "mr-gpl-helper"
-description = "Helper programs for mr-moqui that carry GPL dependencies: a radio running Meshtastic over serial or TCP."
+description = "Helper programs for mr-moqui that carry GPL dependencies: a radio running Meshtastic over serial or TCP, and media through FFmpeg."
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-only"
@@ -17,13 +17,26 @@ publish = false
 [features]
 # The fake radio (src/meshtastic/fake.rs) for this crate's integration tests.
 fake = []
+# The `media` subcommand (src/media), linking the static FFmpeg scripts/build-ffmpeg.sh builds: build with
+# PKG_CONFIG_PATH=<prefix>/lib/pkgconfig and FFMPEG_DIR unset. Off by default, so the meshtastic build needs no FFmpeg.
+media = ["ffmpeg", "ffmpeg-next/static"]
+# The operator's build (scripts/build-ffmpeg.sh --h264): the same code, against an FFmpeg with libx264 and the aac
+# encoder. It changes what the helper expects of its FFmpeg (a warning when they are missing) and allows hardware
+# H.264 encoders that take ordinary frames, where the hello allows them.
+h264 = ["media"]
+# The packager's option: the media subcommand against the system's shared FFmpeg libraries (pkg-config finds them),
+# not a static build. The helper sets its demuxer and protocol lists at run time in every build, which is what holds
+# a full FFmpeg to the inputs it means to read.
+system-ffmpeg = ["ffmpeg"]
+# The media subcommand, however FFmpeg is linked: `media` or `system-ffmpeg` turns it on.
+ffmpeg = ["dep:ffmpeg-next", "dep:moqui-media", "dep:libc", "dep:landlock", "dep:rlimit"]
 
 [dependencies]
 # The helper protocol's types, from mr-moqui (CC0): moqui-mesh's helper::proto alone, with default features off.
 # Pinned to a mr-moqui revision so this repository builds on its own. Built from mr-moqui's checkout (`./moq build`,
 # where this clone is mr-moqui's helpers/mr-gpl-helper), moq patches it to that checkout's crates/moqui-mesh, so the
 # protocol on both sides always comes from the same tree.
-moqui-mesh = { git = "https://github.com/moqui/mr-moqui", rev = "f8689ca63781deca182cbcb73e660b40efb964ab", default-features = false, features = ["helper-proto"] }
+moqui-mesh = { git = "https://github.com/moqui/mr-moqui", rev = "8f685e3e40cb59fe694ee855128ba0c1b3821ed3", default-features = false, features = ["helper-proto"] }
 # The radio's client API types, generated from meshtastic/protobufs (GPL-3.0) and shipped in the crate, so the build
 # needs no protoc. Default features off: the types only, not its Tokio client (docs/meshtastic-facts.md, the client).
 meshtastic = { version = "0.1.9", default-features = false }
@@ -35,6 +48,21 @@ argh = "0.1"
 serialport = { version = "4.7", default-features = false }
 # Secret buffers (frames, channel keys, the radio's private key, passwords) zeroed before they are freed.
 zeroize = "1"
+# The media helper protocol's types, from mr-moqui (CC0), as moqui-mesh's: moqui-media's proto alone. moq patches it
+# to the checkout's crates/moqui-media, with moqui-helper (its framing) beside it.
+moqui-media = { git = "https://github.com/moqui/mr-moqui", rev = "8f685e3e40cb59fe694ee855128ba0c1b3821ed3", default-features = false, features = ["helper-proto"], optional = true }
+# FFmpeg's libraries (WTFPL bindings; deny.toml names them). Default features off: its `device` needs libavdevice,
+# which the build leaves out. `static` comes with the `media` feature.
+ffmpeg-next = { version = "9.1", default-features = false, features = ["codec", "filter", "format", "software-resampling", "software-scaling"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+# O_NOFOLLOW for the media helper's inputs (a constant through std's OpenOptionsExt; no unsafe call).
+libc = { version = "0.2", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The media helper holds itself to its roots (plan D27) and sets its memory limit, both through safe APIs.
+landlock = { version = "0.4", optional = true }
+rlimit = { version = "0.12", optional = true }
 
 [dev-dependencies]
 mr-gpl-helper = { path = ".", features = ["fake"] }

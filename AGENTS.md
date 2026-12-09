@@ -2,7 +2,8 @@
 
 Helper programs for mr-moqui that carry GPL dependencies: one Rust binary, a subcommand per helper. Read
 [README.md](README.md) first; the Meshtastic helper's facts are in [docs/meshtastic-facts.md](docs/meshtastic-facts.md)
-and its protocol is mr-moqui's `docs/interfaces/Mesh-Helper.md`.
+and its protocol is mr-moqui's `docs/interfaces/Mesh-Helper.md`; the media helper's protocol is mr-moqui's
+`docs/interfaces/Media-Helper.md` (types from `moqui-media`).
 
 ## The boundary
 
@@ -22,14 +23,19 @@ cargo fmt --check
 cargo deny check licenses
 ```
 
+The media helper (`src/media`, feature `media`) links the static FFmpeg of `scripts/build-ffmpeg.sh`: run its tests
+and clippy also with `--features media` and `PKG_CONFIG_PATH=<prefix>/lib/pkgconfig` (README, Build and test). Its
+tests use the tiny files of `tests/fixtures/media` (keep each well under 100 KB) and make their hostile inputs
+themselves. Keep `unsafe_code = "forbid"`: what ffmpeg-next has no safe call for (hardware decoding) is left out.
+
 Use `CARGO_BUILD_JOBS=4`. Tests run against the fake radio (`src/meshtastic/fake.rs`, feature `fake`) over TCP and a
 socket pair; unit tests sit beside their module in `<name>_tests.rs`. Never put credential-shaped literals in tests
 (build them, as `fake::test_key` does).
 
 ## Rules
 
-- Radio input and standard input are untrusted: bounded buffers and lines, no panics, every value checked before it
-  goes on a line mr-moqui reads.
+- Radio input, media files and standard input are untrusted: bounded buffers and lines, no panics, every value checked
+  before it goes on a line mr-moqui reads.
 - Logs go to standard error only, bounded, and never hold a secret (a channel key, a private key, a password) or a
   message's text; log what happened, a size or an id.
 - Standard output is the protocol and nothing else.

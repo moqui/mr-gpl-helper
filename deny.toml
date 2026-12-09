@@ -21,5 +21,21 @@ crate = "meshtastic"
 expression = "GPL-3.0-only"
 license-files = []
 
+# The media helper (feature `media`): ffmpeg-next and ffmpeg-sys-next, FFmpeg's Rust bindings, are WTFPL, a permissive
+# licence with no condition, so compatible with GPL-3.0. Allowed for those two crates alone (plans/Media.md §2.2).
+[[licenses.exceptions]]
+crate = "ffmpeg-next"
+allow = ["WTFPL"]
+
+[[licenses.exceptions]]
+crate = "ffmpeg-sys-next"
+allow = ["WTFPL"]
+
+# libloading (ISC, a permissive licence compatible with GPL-3.0) comes with clang-sys, which bindgen uses in
+# ffmpeg-sys-next's build script to read FFmpeg's headers; it runs at build time and is not in the helper.
+[[licenses.exceptions]]
+crate = "libloading"
+allow = ["ISC"]
+
 [bans]
 multiple-versions = "allow"

@@ -11,8 +11,8 @@
  * <https://www.gnu.org/licenses/>.
  */
 
-//! The `mr-gpl-helper` command: one subcommand per helper. mr-moqui starts it (conf `chat/mesh@helper-command`) and
-//! speaks JSON lines to it on standard input and output; standard error is its log.
+//! The `mr-gpl-helper` command: one subcommand per helper. mr-moqui starts it (conf `chat/mesh@helper-command`,
+//! `media@helper-command`) and speaks JSON lines to it on standard input and output; standard error is its log.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -32,6 +32,8 @@ struct Args {
 #[argh(subcommand)]
 enum Command {
     Meshtastic(MeshtasticArgs),
+    #[cfg(feature = "ffmpeg")]
+    Media(MediaArgs),
 }
 
 /// Drive a radio running Meshtastic over USB serial or TCP, speaking mr-moqui's mesh helper protocol (JSON lines) on
@@ -53,10 +55,27 @@ struct MeshtasticArgs {
     verbose: bool,
 }
 
+/// Probe, thumbnail and transcode media with FFmpeg, speaking mr-moqui's media helper protocol (JSON lines) on
+/// standard input and output, one job at a time. Exits when standard input closes.
+#[cfg(feature = "ffmpeg")]
+#[derive(FromArgs)]
+#[argh(subcommand, name = "media")]
+struct MediaArgs {
+    /// a directory every job's directories lie within; on Linux the helper holds itself to these with Landlock
+    /// before it reads anything (may be given more than once)
+    #[argh(option)]
+    root: Vec<String>,
+    /// log debug lines, and FFmpeg's own errors, on standard error too
+    #[argh(switch, short = 'v')]
+    verbose: bool,
+}
+
 fn main() {
     let args: Args = argh::from_env();
     let code = match args.command {
         Command::Meshtastic(args) => run_meshtastic(args),
+        #[cfg(feature = "ffmpeg")]
+        Command::Media(args) => run_media(args),
     };
     // The radio's reader thread may still be blocked in a read; the process ends here regardless.
     std::process::exit(code);
@@ -92,5 +111,42 @@ fn run_meshtastic(args: MeshtasticArgs) -> i32 {
         Box::new(std::io::stdin()),
         Box::new(std::io::stdout()),
     );
+    exit.code()
+}
+
+#[cfg(feature = "ffmpeg")]
+fn run_media(args: MediaArgs) -> i32 {
+    use mr_gpl_helper::media;
+    mr_gpl_helper::log::set_verbose(args.verbose);
+    let mut roots = Vec::new();
+    for root in &args.root {
+        match std::fs::canonicalize(root) {
+            Ok(path) if path.is_dir() => roots.push(path),
+            _ => {
+                eprintln!("mr-gpl-helper media: --root is an existing directory");
+                return 1;
+            }
+        }
+    }
+    // SVT-AV1 (an admin's AV1 preset) logs its banner and settings unless told errors only, and would log to a file
+    // SVT_LOG_FILE named. Set before any thread starts.
+    std::env::set_var("SVT_LOG", "1");
+    std::env::remove_var("SVT_LOG_FILE");
+    // Before anything is read: Landlock holds this thread and every thread started after it.
+    if !roots.is_empty() {
+        match media::sandbox::restrict(&roots) {
+            Ok((true, how)) => mr_gpl_helper::info!("held to {} root(s) by Landlock: {how}", roots.len()),
+            Ok((false, how)) => mr_gpl_helper::warn!("not held to its roots by Landlock: {how}"),
+            Err(err) => mr_gpl_helper::warn!("not held to its roots by Landlock: {err}"),
+        }
+    } else if cfg!(target_os = "linux") {
+        mr_gpl_helper::warn!("no --root given: jobs are held by the path checks alone, not by Landlock");
+    }
+    media::init(args.verbose);
+    let options = media::Options {
+        roots,
+        ..media::Options::default()
+    };
+    let exit = media::run(options, Box::new(std::io::stdin()), Box::new(std::io::stdout()));
     exit.code()
 }

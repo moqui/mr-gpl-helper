@@ -16,7 +16,11 @@
 //! input and output; standard error is the helper's log.
 //!
 //! - [`meshtastic`]: a radio running Meshtastic, for Chat's Mesh (mr-moqui's plans/archive/Chat-Mesh.md §4.9).
+//! - `media` (feature `media`, or `system-ffmpeg`): FFmpeg for probing, thumbnails and transcoding (mr-moqui's
+//!   plans/Media.md §2.2).
 //! - [`log`]: the bounded log on standard error.
 
 pub mod log;
+#[cfg(feature = "ffmpeg")]
+pub mod media;
 pub mod meshtastic;
