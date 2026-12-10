@@ -71,7 +71,10 @@ pub fn write(level: Level, args: fmt::Arguments<'_>) {
         WRITTEN.store(0, Ordering::Relaxed);
         let dropped = DROPPED.swap(0, Ordering::Relaxed);
         if dropped > 0 {
-            let _ = writeln!(stderr, "WARN moqui-gpl-helper: {dropped} log lines dropped over the limit");
+            let _ = writeln!(
+                stderr,
+                "WARN moqui-gpl-helper: {dropped} log lines dropped over the limit"
+            );
         }
     }
     if WRITTEN.fetch_add(1, Ordering::Relaxed) >= MAX_PER_SECOND {

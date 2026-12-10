@@ -1490,7 +1490,11 @@ fn on_linux_the_program_is_held_to_its_root_and_its_memory_limit() {
         writeln!(stdin, "{hello}").unwrap();
         assert!(matches!(read(), Some(FromHelper::Hello(_))));
         let limits = fs::read_to_string(format!("/proc/{}/limits", child.id())).unwrap();
-        let limit = limits.lines().find(|line| line.starts_with("Max address space")).unwrap().to_string();
+        let limit = limits
+            .lines()
+            .find(|line| line.starts_with("Max address space"))
+            .unwrap()
+            .to_string();
         let transcode = proto::Request::new(
             2,
             Command::Transcode(Transcode {
