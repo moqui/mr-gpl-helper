@@ -1453,6 +1453,91 @@ fn the_program_answers_and_exits_by_its_codes() {
     assert_eq!(output.status.code(), Some(1));
 }
 
+/// The program on Linux (plans/archive/Media.md D27 and §2.2 "Processes" in mr-moqui): held by Landlock to its root
+/// before it reads anything, and the hello's memory limit its address-space limit (`RLIMIT_AS`), as the kernel's view
+/// of the process shows. A web-video transcode, which needs far more than a probe, fails under a limit the probe fits:
+/// the job ends in an error or the process ends, and the caller goes on.
+#[cfg(target_os = "linux")]
+#[test]
+fn on_linux_the_program_is_held_to_its_root_and_its_memory_limit() {
+    // (the answer to the transcode, or none when the process ended; its address-space limit line; its log)
+    let run_with = |dirs: &Dirs, limit_mb: u64| -> (Option<FromHelper>, String, String) {
+        let mut child = Process::new(env!("CARGO_BIN_EXE_moqui-gpl-helper"))
+            .args(["media", "--root", &s(&dirs.root)])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut read = || {
+            let mut line = String::new();
+            match stdout.read_line(&mut line) {
+                Ok(0) | Err(_) => None,
+                Ok(_) => Some(FromHelper::decode(&line).unwrap_or_else(|err| panic!("{err}: {line}"))),
+            }
+        };
+        let hello = proto::Request::new(
+            1,
+            Command::Hello(ClientHello {
+                memory_limit_mb: Some(limit_mb),
+                ..ClientHello::new("mr-moqui", "test")
+            }),
+        )
+        .encode()
+        .unwrap();
+        writeln!(stdin, "{hello}").unwrap();
+        assert!(matches!(read(), Some(FromHelper::Hello(_))));
+        let limits = fs::read_to_string(format!("/proc/{}/limits", child.id())).unwrap();
+        let limit = limits.lines().find(|line| line.starts_with("Max address space")).unwrap().to_string();
+        let transcode = proto::Request::new(
+            2,
+            Command::Transcode(Transcode {
+                dirs: dirs.job(),
+                input: dirs.input("clip.webm"),
+                preset: Preset::WebVideo,
+                params: TranscodeParams::default(),
+                output: dirs.output("web.webm"),
+            }),
+        )
+        .encode()
+        .unwrap();
+        let answer = writeln!(stdin, "{transcode}").ok().and_then(|()| loop {
+            match read() {
+                Some(FromHelper::Progress(_)) => {}
+                other => break other,
+            }
+        });
+        drop(stdin);
+        let _ = child.wait();
+        let mut log = String::new();
+        std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut log).unwrap();
+        (answer, limit, log)
+    };
+
+    let dirs = Dirs::new();
+    let (answer, limit, log) = run_with(&dirs, 4096);
+    assert!(limit.contains(&(4096u64 * 1024 * 1024).to_string()), "{limit}");
+    assert!(log.contains("held to 1 root(s) by Landlock: fully enforced"), "{log}");
+    assert!(log.contains("memory limit 4096 MiB: set"), "{log}");
+    assert!(matches!(answer, Some(FromHelper::Encoded(_))), "{answer:?}");
+
+    let dirs = Dirs::new();
+    let (answer, limit, _) = run_with(&dirs, TOO_LITTLE_MB);
+    assert!(limit.contains(&(TOO_LITTLE_MB * 1024 * 1024).to_string()), "{limit}");
+    assert!(
+        matches!(answer, None | Some(FromHelper::Error(_))),
+        "a transcode past the limit fails: {answer:?}"
+    );
+}
+
+/// An address-space limit the program's hello fits in and a web-video transcode does not (see the test above). On
+/// Linux x86-64 with 24 cores (2026-12-10) the hello fits in 64 MiB and the transcode needs more than 256 MiB (thread
+/// stacks count, so fewer cores need less); under 128 it ends in an error answer, its threads or buffers refused.
+#[cfg(target_os = "linux")]
+const TOO_LITTLE_MB: u64 = 128;
+
 #[test]
 fn a_job_outside_the_roots_is_refused() {
     let dirs = Dirs::new();

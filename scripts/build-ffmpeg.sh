@@ -311,9 +311,11 @@ build_lame() {
 
 build_svtav1() {
     unpack svtav1 "$SVTAV1_URL" "$SVTAV1_SHA256"
+    # No LTO: with GCC SVT-AV1 would install objects of GCC's LTO bytecode, which rustc's linker (rust-lld on Linux)
+    # cannot read, so the helper's link finds none of its symbols.
     cmake -S "$SRC" -B "$SRC/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" \
         -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=OFF -DBUILD_APPS=OFF -DBUILD_TESTING=OFF \
-        -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DSVT_AV1_LTO=OFF
     cmake --build "$SRC/build" -j "$JOBS"
     cmake --install "$SRC/build"
     libs_private "$PREFIX/lib/pkgconfig/SvtAv1Enc.pc" -lpthread -lm
