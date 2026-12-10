@@ -11,7 +11,7 @@
  * <https://www.gnu.org/licenses/>.
  */
 
-//! `mr-gpl-helper meshtastic` against the fake radio: the helper's loop run in this process over pipes (and once as
+//! `moqui-gpl-helper meshtastic` against the fake radio: the helper's loop run in this process over pipes (and once as
 //! the built binary), its lines read back through mr-moqui's protocol decoder. Each test takes well under a second
 //! or two; the timings are shortened through `Options`.
 
@@ -221,7 +221,7 @@ fn handshake_identity_contacts_channels() {
     let hello = helper.hello();
     assert_eq!(hello.protocol, proto::PROTOCOL_VERSION);
     assert_eq!(hello.network, "meshtastic");
-    assert_eq!(hello.helper, "mr-gpl-helper meshtastic");
+    assert_eq!(hello.helper, "moqui-gpl-helper meshtastic");
     let limits = hello.limits.unwrap();
     assert_eq!(limits.direct_text_max, Some(200));
     assert_eq!(limits.in_flight, Some(8));
@@ -725,7 +725,7 @@ fn no_radio_still_answers() {
 fn binary_exits_when_stdin_closes() {
     let radio = FakeRadio::new(FakeConfig::standard());
     let addr = radio.listen_tcp().unwrap();
-    let mut child = Process::new(env!("CARGO_BIN_EXE_mr-gpl-helper"))
+    let mut child = Process::new(env!("CARGO_BIN_EXE_moqui-gpl-helper"))
         .args(["meshtastic", "--tcp", &addr.to_string()])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -761,7 +761,7 @@ fn binary_exits_when_stdin_closes() {
 
 #[test]
 fn binary_refuses_bad_arguments() {
-    let output = Process::new(env!("CARGO_BIN_EXE_mr-gpl-helper"))
+    let output = Process::new(env!("CARGO_BIN_EXE_moqui-gpl-helper"))
         .args(["meshtastic"])
         .stdin(Stdio::null())
         .output()

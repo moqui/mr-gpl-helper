@@ -3,7 +3,8 @@
 Helper programs for [mr-moqui](https://github.com/moqui/mr-moqui) that carry GPL and similarly licensed dependencies,
 kept out of mr-moqui's own binaries. mr-moqui is CC0 and never links GPL code; where a feature needs a GPL library
 (a radio's client API, for one), the code that links it lives here, in one binary with a subcommand per helper, and
-mr-moqui runs it as a separate process.
+mr-moqui runs it as a separate process. The executable is `moqui-gpl-helper`, named as mr-moqui's `moqui-ml-helper`
+is; the repository and the crate are `mr-gpl-helper`.
 
 Helpers:
 
@@ -22,11 +23,14 @@ Helpers:
 
 ## Install
 
-mr-moqui's packages do not bundle it. Two ways to have it:
+mr-moqui's packages carry it beside `moqui`, as a separate program with its source offer; mr-moqui's source release
+carries this repository and the tarballs its FFmpeg is built from. Three ways to have it:
 
+- **In a package.** `./moq archive` and the desktop app build it and put `moqui-gpl-helper` beside `moqui` (unless
+  `--no-gpl-helper`), with `moqui-gpl-helper-SOURCE-OFFER.txt`.
 - **With mr-moqui's build.** `./moq build` in a mr-moqui checkout keeps this repository at `helpers/mr-gpl-helper`
   (ignored by mr-moqui's git, kept in lockstep by `./moq git pull`), builds it whenever the build includes the mesh,
-  and puts `mr-gpl-helper` beside the `moqui` binary, where the server looks first. `./moq build --no-gpl-helper`
+  and puts `moqui-gpl-helper` beside the `moqui` binary, where the server looks first. `./moq build --no-gpl-helper`
   leaves it out.
 - **On its own:** `cargo install --git https://github.com/moqui/mr-gpl-helper`, then the server finds it on the
   `PATH`, or where the conf setting `chat/mesh@helper-command` names it.
@@ -65,9 +69,9 @@ forward when the protocol changes: edit the `rev` in `Cargo.toml`, then `cargo u
 ## meshtastic
 
 ```sh
-mr-gpl-helper meshtastic --serial /dev/ttyACM0
-mr-gpl-helper meshtastic --tcp 192.168.1.40          # port 4403 by default
-mr-gpl-helper meshtastic --tcp radio.local:4403 --ack-timeout 90 -v
+moqui-gpl-helper meshtastic --serial /dev/ttyACM0
+moqui-gpl-helper meshtastic --tcp 192.168.1.40          # port 4403 by default
+moqui-gpl-helper meshtastic --tcp radio.local:4403 --ack-timeout 90 -v
 ```
 
 - `--serial <path>`: the radio's USB serial port, at 115,200 baud. `--tcp <host[:port]>`: its Wi-Fi or Ethernet API
@@ -111,8 +115,8 @@ or of any product of ours.
 ## media
 
 ```sh
-mr-gpl-helper media --root /var/lib/moqui/runtime/tmp/media
-mr-gpl-helper media -v
+moqui-gpl-helper media --root /var/lib/moqui/runtime/tmp/media
+moqui-gpl-helper media -v
 ```
 
 - `--root <dir>`: a directory every job's directories must lie within (may be given more than once; mr-moqui passes

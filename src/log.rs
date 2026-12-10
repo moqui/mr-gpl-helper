@@ -71,7 +71,7 @@ pub fn write(level: Level, args: fmt::Arguments<'_>) {
         WRITTEN.store(0, Ordering::Relaxed);
         let dropped = DROPPED.swap(0, Ordering::Relaxed);
         if dropped > 0 {
-            let _ = writeln!(stderr, "WARN mr-gpl-helper: {dropped} log lines dropped over the limit");
+            let _ = writeln!(stderr, "WARN moqui-gpl-helper: {dropped} log lines dropped over the limit");
         }
     }
     if WRITTEN.fetch_add(1, Ordering::Relaxed) >= MAX_PER_SECOND {
@@ -81,7 +81,7 @@ pub fn write(level: Level, args: fmt::Arguments<'_>) {
     let text = cut(&args.to_string(), MAX_LOG_LINE);
     // One line each: a newline inside (from a radio's string) would forge another entry.
     let text = text.replace(['\n', '\r'], " ");
-    let _ = writeln!(stderr, "{} mr-gpl-helper: {text}", level.as_str());
+    let _ = writeln!(stderr, "{} moqui-gpl-helper: {text}", level.as_str());
 }
 
 /// At most `max` bytes of `text`, cut on a character boundary.

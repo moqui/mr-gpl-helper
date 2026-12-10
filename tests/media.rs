@@ -11,7 +11,7 @@
  * <https://www.gnu.org/licenses/>.
  */
 
-//! `mr-gpl-helper media` on the tiny files of tests/fixtures/media: the helper's loop run in this process over pipes
+//! `moqui-gpl-helper media` on the tiny files of tests/fixtures/media: the helper's loop run in this process over pipes
 //! (and as the built binary for its exit codes), its lines read back through mr-moqui's protocol decoder. Each job is
 //! on a file of a second or less, so each test takes well under a second; the cancel and busy tests hold their job
 //! until cancelled (`Options::hold_jobs`, feature `fake`).
@@ -305,7 +305,7 @@ fn stream(info: &proto::MediaInfo, kind: proto::StreamKind) -> &proto::StreamInf
 fn hello_names_the_build() {
     let (mut helper, hello) = Helper::ready();
     assert_eq!(hello.protocol, proto::PROTOCOL_VERSION);
-    assert_eq!(hello.helper, "mr-gpl-helper media");
+    assert_eq!(hello.helper, "moqui-gpl-helper media");
     assert!(!hello.ffmpeg.is_empty());
     for encoder in ["libvpx-vp9", "libopus", "libmp3lame", "pcm_s16le", "mjpeg"] {
         assert!(
@@ -1379,7 +1379,7 @@ fn a_mov_data_reference_opens_nothing() {
 #[test]
 fn the_program_answers_and_exits_by_its_codes() {
     let dirs = Dirs::new();
-    let exe = env!("CARGO_BIN_EXE_mr-gpl-helper");
+    let exe = env!("CARGO_BIN_EXE_moqui-gpl-helper");
     let mut child = Process::new(exe)
         .args(["media", "--root", &s(&dirs.root)])
         .stdin(Stdio::piped())
@@ -1557,7 +1557,7 @@ fn an_admins_preset_that_could_reach_a_file_is_left_out() {
 #[test]
 fn svt_av1_is_quiet() {
     let dirs = Dirs::new();
-    let mut child = Process::new(env!("CARGO_BIN_EXE_mr-gpl-helper"))
+    let mut child = Process::new(env!("CARGO_BIN_EXE_moqui-gpl-helper"))
         .arg("media")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

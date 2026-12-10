@@ -59,7 +59,7 @@ const MAX_REASON: usize = 200;
 const MAX_SLEEP: Duration = Duration::from_secs(1);
 /// The firmware's special nonces (config only, nodes only), never ours.
 const SPECIAL_NONCES: [u32; 2] = [69420, 69421];
-const HELPER_NAME: &str = "mr-gpl-helper meshtastic";
+const HELPER_NAME: &str = "moqui-gpl-helper meshtastic";
 
 /// Control leaves the loop with the reason it ended.
 type Flow = Result<(), Exit>;

@@ -11,7 +11,7 @@
  * <https://www.gnu.org/licenses/>.
  */
 
-//! `mr-gpl-helper media`: FFmpeg for mr-moqui, through the media helper protocol (mr-moqui's
+//! `moqui-gpl-helper media`: FFmpeg for mr-moqui, through the media helper protocol (mr-moqui's
 //! docs/interfaces/Media-Helper.md, plans/Media.md §2.2). One job at a time: probe a file, make a thumbnail, transcode
 //! by a preset, compose a call recording, decode to PCM, measure a waveform.
 //!

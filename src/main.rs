@@ -11,8 +11,9 @@
  * <https://www.gnu.org/licenses/>.
  */
 
-//! The `mr-gpl-helper` command: one subcommand per helper. mr-moqui starts it (conf `chat/mesh@helper-command`,
-//! `media@helper-command`) and speaks JSON lines to it on standard input and output; standard error is its log.
+//! The `moqui-gpl-helper` command, this repository's executable: one subcommand per helper. mr-moqui starts it (conf
+//! `chat/mesh@helper-command`, `media@helper-command`) and speaks JSON lines to it on standard input and output;
+//! standard error is its log.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -88,17 +89,17 @@ fn run_meshtastic(args: MeshtasticArgs) -> i32 {
         (None, Some(target)) => match TcpConnector::parse(target) {
             Ok(connector) => Arc::new(connector),
             Err(err) => {
-                eprintln!("mr-gpl-helper meshtastic: {err}");
+                eprintln!("moqui-gpl-helper meshtastic: {err}");
                 return 1;
             }
         },
         _ => {
-            eprintln!("mr-gpl-helper meshtastic: give one of --serial <path> or --tcp <host[:port]>");
+            eprintln!("moqui-gpl-helper meshtastic: give one of --serial <path> or --tcp <host[:port]>");
             return 1;
         }
     };
     if args.ack_timeout == 0 || args.ack_timeout > 3600 {
-        eprintln!("mr-gpl-helper meshtastic: --ack-timeout is 1 to 3600 seconds");
+        eprintln!("moqui-gpl-helper meshtastic: --ack-timeout is 1 to 3600 seconds");
         return 1;
     }
     let options = Options {
@@ -123,7 +124,7 @@ fn run_media(args: MediaArgs) -> i32 {
         match std::fs::canonicalize(root) {
             Ok(path) if path.is_dir() => roots.push(path),
             _ => {
-                eprintln!("mr-gpl-helper media: --root is an existing directory");
+                eprintln!("moqui-gpl-helper media: --root is an existing directory");
                 return 1;
             }
         }

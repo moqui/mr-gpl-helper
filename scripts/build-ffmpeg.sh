@@ -3,6 +3,7 @@
 # libswresample) and the codec libraries they link, from pinned tarballs checked by sha256, into a prefix.
 #
 #   scripts/build-ffmpeg.sh [--h264] [--programs] [--jobs N] [--cache DIR] [--only STEP,...] PREFIX
+#   scripts/build-ffmpeg.sh --fetch --cache DIR
 #
 # - PREFIX gets lib/, include/ and lib/pkgconfig/. Build ffmpeg-next against it with PKG_CONFIG_PATH=PREFIX/lib/pkgconfig
 #   and FFMPEG_DIR unset (with FFMPEG_DIR, ffmpeg-sys-next links FFmpeg's own libraries and not the codec libraries),
@@ -18,7 +19,10 @@
 #   helper links the libraries alone.
 # - --only: builds the named steps alone (libvpx, opus, lame, svtav1, dav1d, x264, ffmpeg) into a PREFIX that is empty
 #   or this script's, and removes its stamp, so the next full run builds everything again.
-# - --cache: where the tarballs are kept (default: PREFIX's parent directory's ffmpeg-downloads).
+# - --cache: where the tarballs are kept (default: PREFIX's parent directory's ffmpeg-downloads). A tarball there with
+#   the pinned sha256 is not downloaded again, so a cache filled beforehand builds with no network.
+# - --fetch: downloads every pinned tarball (x264's too) into --cache, checks each sha256, and builds nothing: for a
+#   source release (mr-moqui's ./moq source-archive) that builds offline.
 #
 # Needs a C toolchain, make, cmake and ninja (SVT-AV1), meson (dav1d), pkg-config or pkgconf (FFmpeg's configure),
 # curl, tar with xz, zlib's headers (zlib1g-dev, zlib-devel; macOS has them), and nasm on x86-64. Paths may not
@@ -34,7 +38,8 @@ set -euo pipefail
 # ---- Pins. Moving one changes this script, so every prefix it built is rebuilt. ----
 # The release tarballs of FFmpeg (signed), dav1d, Opus and LAME are fixed files. libvpx, SVT-AV1 and x264 publish none:
 # theirs are archives GitHub and GitLab generate from a tag or commit, whose bytes are not guaranteed to stay the same
-# (a change shows as a sha256 mismatch). The source offer mirrors every tarball as built.
+# (a change shows as a sha256 mismatch). mr-moqui's source release (./moq source-archive) carries every tarball as
+# built.
 FFMPEG_VERSION=8.0.4
 FFMPEG_URL=https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz
 FFMPEG_SHA256=4ac09a40b68b0d5328c195b264ed92021d821bfc26dfba80c3be25c47aec2e3a
@@ -93,8 +98,35 @@ FF_ENCODERS_H264_DARWIN=h264_videotoolbox
 usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; }
 die() { printf 'build-ffmpeg: %s\n' "$*" >&2; exit 1; }
 log() { printf 'build-ffmpeg: %s\n' "$*" >&2; }
+sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
 
-H264=0 PROGRAMS=0 JOBS=${BUILD_JOBS:-4} CACHE='' ONLY='' PREFIX=''
+# fetch NAME URL SHA256: sets TARBALL to the checked tarball in the cache.
+fetch() {
+    local name=$1 url=$2 sum=$3 got
+    TARBALL=$CACHE/$name
+    if [ -f "$TARBALL" ] && [ "$(sha256 "$TARBALL")" = "$sum" ]; then return 0; fi
+    log "downloading $url"
+    PART=$(mktemp "$CACHE/.$name.part.XXXXXX") || die "cannot make a file in $CACHE"
+    curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' -o "$PART" "$url" || die "download failed: $url"
+    got=$(sha256 "$PART") || die "cannot checksum $PART"
+    [ "$got" = "$sum" ] || die "sha256 mismatch for $url: got $got, want $sum"
+    # readable as any downloaded file is (mktemp makes it private), since a source release copies the cache
+    chmod 644 "$PART" && mv "$PART" "$TARBALL" || die "cannot move the download to $TARBALL"
+    PART=''
+}
+
+# The tarballs by the file names their steps keep them under.
+fetch_all() {
+    fetch "libvpx-$LIBVPX_VERSION.tar.gz" "$LIBVPX_URL" "$LIBVPX_SHA256"
+    fetch "$(basename "$OPUS_URL")" "$OPUS_URL" "$OPUS_SHA256"
+    fetch "$(basename "$LAME_URL")" "$LAME_URL" "$LAME_SHA256"
+    fetch "$(basename "$SVTAV1_URL")" "$SVTAV1_URL" "$SVTAV1_SHA256"
+    fetch "$(basename "$DAV1D_URL")" "$DAV1D_URL" "$DAV1D_SHA256"
+    fetch "$(basename "$X264_URL")" "$X264_URL" "$X264_SHA256"
+    fetch "$(basename "$FFMPEG_URL")" "$FFMPEG_URL" "$FFMPEG_SHA256"
+}
+
+H264=0 PROGRAMS=0 JOBS=${BUILD_JOBS:-4} CACHE='' ONLY='' PREFIX='' FETCH=0
 while [ $# -gt 0 ]; do
     case $1 in
         --h264) H264=1 ;;
@@ -102,12 +134,26 @@ while [ $# -gt 0 ]; do
         --jobs) JOBS=${2:?--jobs needs a number}; shift ;;
         --cache) CACHE=${2:?--cache needs a directory}; shift ;;
         --only) ONLY=${2:?--only needs steps}; shift ;;
+        --fetch) FETCH=1 ;;
         -h|--help) usage; exit 0 ;;
         -*) die "unknown option $1 (--help)" ;;
         *) [ -z "$PREFIX" ] || die "one prefix only"; PREFIX=$1 ;;
     esac
     shift
 done
+PART=''
+if [ "$FETCH" = 1 ]; then
+    [ -z "$PREFIX" ] || die "--fetch builds nothing and takes no prefix"
+    [ -n "$CACHE" ] || die "--fetch needs --cache DIR"
+    command -v curl >/dev/null || die "missing tools: curl"
+    mkdir -p "$CACHE"
+    CACHE=$(cd "$CACHE" && pwd) || exit 1
+    trap '[ -z "$PART" ] || rm -f "$PART"' EXIT
+    trap 'exit 130' INT TERM
+    fetch_all
+    log "every pinned tarball is in $CACHE"
+    exit 0
+fi
 [ -n "$PREFIX" ] || { usage >&2; exit 1; }
 case $JOBS in ''|*[!0-9]*) die "--jobs must be a number" ;; esac
 # Autotools, libvpx's configure and FFmpeg's do not take paths with spaces; say so before anything is made.
@@ -126,7 +172,6 @@ LOCK=$PREFIX.lock
 OS=$(uname -s) ARCH=$(uname -m)
 
 # One build per prefix: a lock directory, removed on exit, with the part file of a download cut short.
-PART=''
 cleanup() { [ -z "$PART" ] || rm -f "$PART"; rmdir "$LOCK" 2>/dev/null || true; }
 waited=0
 until mkdir "$LOCK" 2>/dev/null; do
@@ -137,8 +182,6 @@ until mkdir "$LOCK" 2>/dev/null; do
 done
 trap cleanup EXIT
 trap 'exit 130' INT TERM
-
-sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
 
 STAMP_FILE=$PREFIX/.build-ffmpeg-stamp
 PARTIAL_FILE=$PREFIX/.build-ffmpeg-partial
@@ -196,20 +239,6 @@ export PKG_CONFIG_PATH=$PREFIX/lib/pkgconfig
 export CFLAGS="${CFLAGS:-} -O2 -fPIC -I$PREFIX/include $PREFIX_MAP"
 export CXXFLAGS="${CXXFLAGS:-} -O2 -fPIC $PREFIX_MAP"
 export LDFLAGS="${LDFLAGS:-} -L$PREFIX/lib"
-
-# fetch NAME URL SHA256: sets TARBALL to the checked tarball in the cache.
-fetch() {
-    local name=$1 url=$2 sum=$3 got
-    TARBALL=$CACHE/$name
-    if [ -f "$TARBALL" ] && [ "$(sha256 "$TARBALL")" = "$sum" ]; then return 0; fi
-    log "downloading $url"
-    PART=$(mktemp "$CACHE/.$name.part.XXXXXX") || die "cannot make a file in $CACHE"
-    curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' -o "$PART" "$url" || die "download failed: $url"
-    got=$(sha256 "$PART") || die "cannot checksum $PART"
-    [ "$got" = "$sum" ] || die "sha256 mismatch for $url: got $got, want $sum"
-    mv "$PART" "$TARBALL" || die "cannot move the download to $TARBALL"
-    PART=''
-}
 
 # unpack NAME URL SHA256 [FILE]: sets SRC to a fresh source directory under WORK.
 unpack() {

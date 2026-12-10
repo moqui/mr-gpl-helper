@@ -46,7 +46,7 @@ use super::{audio, compose, picture, probe, sandbox, transcode, Exit, Options};
 use crate::log::cut;
 use crate::{debug, error, info, warn};
 
-const HELPER_NAME: &str = "mr-gpl-helper media";
+const HELPER_NAME: &str = "moqui-gpl-helper media";
 /// The lines waiting for the loop; a full channel blocks the reader, never grows a queue.
 const CHANNEL_DEPTH: usize = 64;
 
